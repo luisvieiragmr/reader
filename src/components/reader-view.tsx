@@ -3,6 +3,7 @@
 import { useQuery } from "convex/react";
 import { api } from "../../convex/_generated/api";
 import type { Id } from "../../convex/_generated/dataModel";
+import { ArticleMarkdown } from "@/components/article-markdown";
 import { AppChrome } from "@/components/app-chrome";
 import { Skeleton } from "@/components/ui/skeleton";
 
@@ -74,10 +75,9 @@ function ReaderBody({ id }: { id: Id<"articles"> }) {
         )}
       </p>
 
-      <article
-        className="article-body mt-8"
-        dangerouslySetInnerHTML={{ __html: article.bodyHtml }}
-      />
+      <article className="article-body mt-8">
+        <ArticleMarkdown body={article.bodyHtml} />
+      </article>
     </div>
   );
 }

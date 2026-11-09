@@ -1,5 +1,5 @@
 import { extract } from "@extractus/article-extractor";
-import sanitizeHtml from "sanitize-html";
+import { htmlToMarkdown } from "@/lib/html-to-markdown";
 
 const USER_AGENT =
   "Mozilla/5.0 (compatible; Reader/0.1; +https://localhost) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36";
@@ -47,9 +47,13 @@ function sourceFromUrl(url: string): string {
   }
 }
 
-function countWords(html: string): number {
-  const text = html
+function countWords(body: string): number {
+  const text = body
+    .replace(/```[\s\S]*?```/g, " ")
+    .replace(/!\[[^\]]*]\([^)]*\)/g, " ")
+    .replace(/\[([^\]]+)]\([^)]*\)/g, "$1")
     .replace(/<[^>]+>/g, " ")
+    .replace(/[#>*_`~]/g, " ")
     .replace(/&nbsp;/g, " ")
     .replace(/\s+/g, " ")
     .trim();
@@ -59,51 +63,11 @@ function countWords(html: string): number {
   return text.split(" ").length;
 }
 
-function sanitize(html: string): string {
-  const clean = sanitizeHtml(html, {
-    allowedTags: [
-      "p",
-      "br",
-      "hr",
-      "h1",
-      "h2",
-      "h3",
-      "h4",
-      "h5",
-      "h6",
-      "blockquote",
-      "pre",
-      "code",
-      "ul",
-      "ol",
-      "li",
-      "a",
-      "em",
-      "i",
-      "strong",
-      "b",
-      "img",
-      "figure",
-      "figcaption",
-      "span",
-      "div",
-      "sup",
-      "sub",
-    ],
-    allowedAttributes: {
-      a: ["href", "title"],
-      img: ["src", "alt", "title", "width", "height"],
-      "*": ["id"],
-    },
-    allowedSchemes: ["http", "https", "mailto"],
-    transformTags: {
-      a: sanitizeHtml.simpleTransform("a", { rel: "noopener noreferrer" }),
-    },
-  });
-  if (clean.length <= MAX_BODY_CHARS) {
-    return clean;
+function limitBody(markdown: string): string {
+  if (markdown.length <= MAX_BODY_CHARS) {
+    return markdown;
   }
-  return `${clean.slice(0, MAX_BODY_CHARS)}<p>…</p>`;
+  return `${markdown.slice(0, MAX_BODY_CHARS)}\n\n…`;
 }
 
 function fetchArticle(articleUrl: string): Promise<Response> {
@@ -124,7 +88,7 @@ export async function extractArticle(rawUrl: string): Promise<ExtractedArticle> 
   }
 
   const title = article.title?.trim() || new URL(url).hostname;
-  const bodyHtml = sanitize(article.content ?? "");
+  const bodyHtml = limitBody(htmlToMarkdown(article.content ?? ""));
   if (!bodyHtml) {
     throw new Error("That page did not include readable article text.");
   }
