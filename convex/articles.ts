@@ -29,10 +29,11 @@ type SaveFields = {
   wordCount: number;
 };
 
-async function upsertArticle(
+export async function upsertArticle(
   ctx: MutationCtx,
   userId: string,
   args: SaveFields,
+  origin: "saved" | "found",
 ): Promise<Id<"articles">> {
   const existing = await ctx.db
     .query("articles")
@@ -42,6 +43,10 @@ async function upsertArticle(
     .unique();
 
   if (existing) {
+    // A manual save promotes a found article into the queue.
+    // A later find must not pull a saved article back out.
+    const nextOrigin =
+      origin === "saved" || existing.origin !== "found" ? "saved" : "found";
     await ctx.db.patch("articles", existing._id, {
       title: args.title,
       author: args.author,
@@ -51,6 +56,7 @@ async function upsertArticle(
       imageUrl: args.imageUrl,
       bodyHtml: args.bodyHtml,
       wordCount: args.wordCount,
+      origin: nextOrigin,
     });
     return existing._id;
   }
@@ -58,6 +64,7 @@ async function upsertArticle(
   return await ctx.db.insert("articles", {
     userId,
     ...args,
+    origin,
   });
 }
 
@@ -101,7 +108,9 @@ export const list = query({
       .withIndex("by_user", (q) => q.eq("userId", userId))
       .order("desc")
       .take(100);
-    return rows.map(toSummary);
+    return rows
+      .filter((row) => row.origin !== "found")
+      .map(toSummary);
   },
 });
 
@@ -137,6 +146,6 @@ export const save = mutation({
   returns: v.id("articles"),
   handler: async (ctx, args) => {
     const userId = await requireUserId(ctx);
-    return await upsertArticle(ctx, userId, args);
+    return await upsertArticle(ctx, userId, args, "saved");
   },
 });

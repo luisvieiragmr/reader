@@ -2,7 +2,7 @@
 
 import { useState, type ReactNode } from "react";
 import Link from "next/link";
-import { usePathname, useRouter, useSearchParams } from "next/navigation";
+import { usePathname, useSearchParams } from "next/navigation";
 import { UserButton } from "@clerk/nextjs";
 import { AlignJustify, ChevronDown, Home, Plus, Search } from "lucide-react";
 import { AddUrlForm } from "@/components/add-url-form";
@@ -17,26 +17,18 @@ export function getQueueTab(tab: string | null): QueueTab {
   return "home";
 }
 
-function tabHref(tab: QueueTab): string {
-  return tab === "home" ? "/" : `/?tab=${tab}`;
-}
-
 export function AppChrome({ children }: { children: ReactNode }) {
   const pathname = usePathname();
-  const router = useRouter();
   const searchParams = useSearchParams();
-  const tab = getQueueTab(searchParams.get("tab"));
-  const onQueue = pathname === "/";
+  const onHome = pathname === "/";
+  const onSaved = pathname === "/saved";
+  const onSettings = pathname.startsWith("/settings");
+  const savedTab = getQueueTab(onSaved ? searchParams.get("tab") : null);
+  const searchActive = onSaved && savedTab === "search";
+  const listActive = onSaved && !searchActive;
+  const title = onSettings ? "Settings" : onSaved ? "Saved" : "Home";
   const [composerOpen, setComposerOpen] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
-
-  function goToTab(next: QueueTab) {
-    setMenuOpen(false);
-    if (next !== "home") {
-      setComposerOpen(false);
-    }
-    router.push(tabHref(next));
-  }
 
   return (
     <main className="queue-shell flex min-h-dvh flex-col bg-[#0c0c0c] text-[#f4f4f4]">
@@ -48,15 +40,9 @@ export function AppChrome({ children }: { children: ReactNode }) {
               className="queue-nav-title inline-flex items-center gap-1 rounded-md px-1 py-0.5 text-[1.28rem] font-semibold tracking-tight text-[#f7f7f7] hover:bg-white/6 md:text-[1.85rem]"
               aria-haspopup="listbox"
               aria-expanded={menuOpen}
-              onClick={() => {
-                if (!onQueue) {
-                  router.push("/");
-                  return;
-                }
-                setMenuOpen((open) => !open);
-              }}
+              onClick={() => setMenuOpen((open) => !open)}
             >
-              Queue
+              {title}
               <ChevronDown
                 className={cn(
                   "size-4 text-white/55 md:size-5",
@@ -70,15 +56,33 @@ export function AppChrome({ children }: { children: ReactNode }) {
                 role="listbox"
                 className="absolute left-0 top-full z-20 mt-1 min-w-40 rounded-lg border border-white/10 bg-[#1a1a1a] py-1 shadow-lg"
               >
-                <button
-                  type="button"
+                <Link
+                  href="/"
                   role="option"
-                  aria-selected
+                  aria-selected={onHome}
                   className="block w-full px-3 py-2 text-left text-sm text-white md:text-base"
-                  onClick={() => goToTab("home")}
+                  onClick={() => setMenuOpen(false)}
                 >
-                  Queue
-                </button>
+                  Home
+                </Link>
+                <Link
+                  href="/saved"
+                  role="option"
+                  aria-selected={onSaved}
+                  className="block w-full px-3 py-2 text-left text-sm text-white md:text-base"
+                  onClick={() => setMenuOpen(false)}
+                >
+                  Saved
+                </Link>
+                <Link
+                  href="/settings"
+                  role="option"
+                  aria-selected={onSettings}
+                  className="block w-full px-3 py-2 text-left text-sm text-white md:text-base"
+                  onClick={() => setMenuOpen(false)}
+                >
+                  Settings
+                </Link>
               </div>
             ) : null}
           </div>
@@ -94,15 +98,7 @@ export function AppChrome({ children }: { children: ReactNode }) {
               type="button"
               className="flex size-9 items-center justify-center rounded-full text-white/90 hover:bg-white/8 md:size-11"
               aria-label="Add article"
-              onClick={() => {
-                setComposerOpen((open) => !open);
-                if (!onQueue) {
-                  return;
-                }
-                if (tab !== "home") {
-                  router.push("/");
-                }
-              }}
+              onClick={() => setComposerOpen((open) => !open)}
             >
               <Plus className="size-5 md:size-6" strokeWidth={1.75} />
             </button>
@@ -126,40 +122,46 @@ export function AppChrome({ children }: { children: ReactNode }) {
           href="/"
           className={cn(
             "queue-tab relative flex h-8 w-[4.5rem] items-center justify-center text-[#cfcfcf] md:h-9 md:w-24",
-            onQueue && tab === "home" && "is-active text-white",
+            onHome && "is-active text-white",
           )}
-          aria-current={onQueue && tab === "home" ? "page" : undefined}
+          aria-current={onHome ? "page" : undefined}
           aria-label="Home"
         >
-          {onQueue && tab === "home" ? (
+          {onHome ? (
             <span className="queue-tab-dot absolute top-[-0.2rem] size-[0.28rem] rounded-full bg-white" />
           ) : null}
           <Home
             className="size-5 md:size-6"
             strokeWidth={1.6}
-            fill={onQueue && tab === "home" ? "currentColor" : "none"}
+            fill={onHome ? "currentColor" : "none"}
           />
         </Link>
         <Link
-          href="/?tab=search"
+          href="/saved?tab=search"
           className={cn(
             "queue-tab relative flex h-8 w-[4.5rem] items-center justify-center text-[#cfcfcf] md:h-9 md:w-24",
-            onQueue && tab === "search" && "is-active text-white",
+            searchActive && "is-active text-white",
           )}
-          aria-current={onQueue && tab === "search" ? "page" : undefined}
+          aria-current={searchActive ? "page" : undefined}
           aria-label="Search"
         >
+          {searchActive ? (
+            <span className="queue-tab-dot absolute top-[-0.2rem] size-[0.28rem] rounded-full bg-white" />
+          ) : null}
           <Search className="size-5 md:size-6" strokeWidth={1.6} />
         </Link>
         <Link
-          href="/?tab=list"
+          href="/saved"
           className={cn(
             "queue-tab relative flex h-8 w-[4.5rem] items-center justify-center text-[#cfcfcf] md:h-9 md:w-24",
-            onQueue && tab === "list" && "is-active text-white",
+            listActive && "is-active text-white",
           )}
-          aria-current={onQueue && tab === "list" ? "page" : undefined}
-          aria-label="Lists"
+          aria-current={listActive ? "page" : undefined}
+          aria-label="Saved"
         >
+          {listActive ? (
+            <span className="queue-tab-dot absolute top-[-0.2rem] size-[0.28rem] rounded-full bg-white" />
+          ) : null}
           <AlignJustify className="size-5 md:size-6" strokeWidth={1.6} />
         </Link>
       </nav>

@@ -13,6 +13,7 @@ export const articleDoc = v.object({
   imageUrl: v.optional(v.string()),
   bodyHtml: v.string(),
   wordCount: v.number(),
+  origin: v.optional(v.union(v.literal("saved"), v.literal("found"))),
 });
 
 export const articleSummary = v.object({

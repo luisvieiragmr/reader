@@ -1,10 +1,10 @@
 "use client";
 
-import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { useQuery } from "convex/react";
 import { api } from "../../convex/_generated/api";
 import { AppChrome, getQueueTab } from "@/components/app-chrome";
+import { SavedArticleRow } from "@/components/saved-article-row";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useState } from "react";
 
@@ -61,31 +61,7 @@ export function QueueView() {
             </p>
             <ul className="flex flex-col">
               {filtered.map((article) => (
-                <li key={article._id}>
-                  <Link
-                    href={`/read/${article._id}`}
-                    className="flex items-center gap-3 py-3.5 md:gap-5 md:py-6 xl:py-7"
-                  >
-                    {article.imageUrl ? (
-                      // eslint-disable-next-line @next/next/no-img-element
-                      <img
-                        src={article.imageUrl}
-                        alt=""
-                        className="size-8 shrink-0 rounded-md object-cover md:size-14 xl:size-16"
-                      />
-                    ) : (
-                      <span
-                        aria-hidden
-                        className="flex size-8 shrink-0 items-center justify-center rounded-md bg-white/10 text-xs font-semibold text-white/80 md:size-14 md:text-base xl:size-16"
-                      >
-                        {article.title.slice(0, 1).toUpperCase()}
-                      </span>
-                    )}
-                    <span className="queue-item-title min-w-0 flex-1 text-[1.02rem] font-medium tracking-tight text-[#f3f3f3] md:text-[1.55rem] md:leading-snug xl:text-[1.75rem]">
-                      {article.title}
-                    </span>
-                  </Link>
-                </li>
+                <SavedArticleRow key={article._id} article={article} />
               ))}
             </ul>
           </>

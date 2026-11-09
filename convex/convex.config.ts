@@ -4,6 +4,7 @@ import { v } from "convex/values";
 const app = defineApp({
   env: {
     CLERK_JWT_ISSUER_DOMAIN: v.string(),
+    EXA_API_KEY: v.string(),
     MCP_RESOURCE_URL: v.optional(v.string()),
   },
 });

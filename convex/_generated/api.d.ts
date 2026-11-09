@@ -9,8 +9,12 @@
  */
 
 import type * as articles from "../articles.js";
+import type * as collect from "../collect.js";
+import type * as crons from "../crons.js";
+import type * as finds from "../finds.js";
 import type * as lib_auth from "../lib/auth.js";
 import type * as lib_validators from "../lib/validators.js";
+import type * as settings from "../settings.js";
 
 import type {
   ApiFromModules,
@@ -20,8 +24,12 @@ import type {
 
 declare const fullApi: ApiFromModules<{
   articles: typeof articles;
+  collect: typeof collect;
+  crons: typeof crons;
+  finds: typeof finds;
   "lib/auth": typeof lib_auth;
   "lib/validators": typeof lib_validators;
+  settings: typeof settings;
 }>;
 
 /**

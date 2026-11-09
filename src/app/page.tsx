@@ -4,7 +4,7 @@ import { Suspense } from "react";
 import { Show } from "@clerk/nextjs";
 import { Authenticated, AuthLoading, Unauthenticated } from "convex/react";
 import { LoginSurface } from "@/components/login-surface";
-import { QueueView } from "@/components/queue-view";
+import { HomeView } from "@/components/home-view";
 import { Skeleton } from "@/components/ui/skeleton";
 
 function AuthGateFallback() {
@@ -46,7 +46,7 @@ export default function Home() {
         </AuthLoading>
         <Authenticated>
           <Suspense fallback={<AuthGateFallback />}>
-            <QueueView />
+            <HomeView />
           </Suspense>
         </Authenticated>
         <Unauthenticated>
