@@ -1,5 +1,5 @@
 import { extract } from "@extractus/article-extractor";
-import { htmlToMarkdown } from "@/lib/html-to-markdown";
+import { htmlToMarkdown } from "./html-to-markdown";
 
 const USER_AGENT =
   "Mozilla/5.0 (compatible; Reader/0.1; +https://localhost) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36";
