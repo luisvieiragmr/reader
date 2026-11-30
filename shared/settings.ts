@@ -2,10 +2,6 @@ export const MAX_TOPICS = 30;
 export const MAX_TOPIC_LENGTH = 48;
 export const MAX_SOURCES = 20;
 
-export const CADENCES = ["daily", "every_3_days", "weekly"] as const;
-
-export type Cadence = (typeof CADENCES)[number];
-
 export type SourceLink = {
   url: string;
   host: string;
@@ -13,42 +9,16 @@ export type SourceLink = {
 
 export type StoredPreferences = {
   enabled: boolean;
-  cadence: Cadence;
   nextRunAt: number | null;
 };
 
-const CADENCE_LABELS: Record<Cadence, string> = {
-  daily: "Daily",
-  every_3_days: "Every 3 days",
-  weekly: "Weekly",
-};
-
 const HOUR_MS = 60 * 60 * 1000;
-const DAY_MS = 24 * HOUR_MS;
 
-const CADENCE_INTERVALS: Record<Cadence, number> = {
-  daily: DAY_MS,
-  every_3_days: 3 * DAY_MS,
-  weekly: 7 * DAY_MS,
-};
-
-/** How many due users one collect run handles before scheduling the rest. */
-export const DUE_BATCH = 5;
+/** Minimum gap between homepage collects. Same for every user. */
+export const COLLECT_INTERVAL_MS = 4 * HOUR_MS;
 
 /** Wait before retrying a user whose search failed. */
 export const COLLECT_RETRY_MS = HOUR_MS;
-
-export function cadenceLabel(cadence: Cadence): string {
-  return CADENCE_LABELS[cadence];
-}
-
-export function cadenceIntervalMs(cadence: Cadence): number {
-  return CADENCE_INTERVALS[cadence];
-}
-
-export function isCadence(value: string): value is Cadence {
-  return (CADENCES as readonly string[]).includes(value);
-}
 
 export function normalizeTopic(input: string): string {
   return input.trim().replace(/\s+/g, " ");
@@ -146,20 +116,16 @@ export function normalizeSources(
   return { ok: true, sources };
 }
 
-/** Keep the existing due time when the schedule itself did not change. */
+/** Keep the existing due time when finds stay on. */
 export function nextRunAtForSave(
   previous: StoredPreferences | null,
-  next: { enabled: boolean; cadence: Cadence },
+  next: { enabled: boolean },
   now: number,
 ): number | null {
   if (!next.enabled) {
     return null;
   }
-  if (
-    previous?.enabled &&
-    previous.cadence === next.cadence &&
-    previous.nextRunAt !== null
-  ) {
+  if (previous?.enabled && previous.nextRunAt !== null) {
     return previous.nextRunAt;
   }
   return now;

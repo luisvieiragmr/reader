@@ -1,51 +1,69 @@
 "use server";
 
-import { auth } from "@clerk/nextjs/server";
-import { ConvexHttpClient } from "convex/browser";
-import { api } from "../../convex/_generated/api";
-import { extractArticle } from "@/lib/extract-article";
-import type { Id } from "../../convex/_generated/dataModel";
+import { revalidatePath } from "next/cache";
+import { readerErrorMessage } from "@/lib/convex-request";
+import type { Preferences } from "@/lib/reader-api";
+import {
+  collectSearch,
+  createPreferences,
+  openViewer,
+  parsePreferences,
+  readPreferences,
+  saveSubmittedArticle,
+  updatePreferences,
+} from "@/lib/reader-server";
 
-async function getAuthedConvex() {
-  const url = process.env.NEXT_PUBLIC_CONVEX_URL;
-  if (!url) {
-    throw new Error(
-      "NEXT_PUBLIC_CONVEX_URL is missing. Run `npx convex dev` and reload.",
-    );
+export async function savePreferencesAction(input: {
+  topics: string[];
+  enabled: boolean;
+  urls: string[];
+}): Promise<{ preferences: Preferences } | { error: string }> {
+  const viewer = await openViewer();
+  if (viewer.status !== "ready") {
+    return { error: "Not authenticated" };
   }
-
-  const session = await auth();
-  if (!session.userId) {
-    throw new Error("Sign in to save articles.");
+  try {
+    const parsed = parsePreferences(input);
+    const current = await readPreferences(viewer.convex);
+    const preferences = current.persisted
+      ? await updatePreferences(viewer.convex, parsed)
+      : await createPreferences(viewer.convex, parsed);
+    revalidatePath("/settings");
+    return { preferences };
+  } catch (error) {
+    return { error: readerErrorMessage(error, "Could not save settings.") };
   }
-
-  // Prefer the Convex JWT template; fall back to the session token when the
-  // Clerk Convex integration sets aud=convex on the default session JWT.
-  const token =
-    (await session.getToken({ template: "convex" })) ??
-    (await session.getToken());
-  if (!token) {
-    throw new Error(
-      'Missing Convex auth token. In Clerk, create a JWT template named "convex" (or enable the Convex integration), then try again.',
-    );
-  }
-
-  const client = new ConvexHttpClient(url);
-  client.setAuth(token);
-  return client;
 }
 
-export async function saveArticleAction(
-  rawUrl: string,
-): Promise<{ id: Id<"articles"> } | { error: string }> {
+export async function saveArticleUrl(
+  url: string,
+): Promise<{ id: string } | { error: string }> {
+  const viewer = await openViewer();
+  if (viewer.status !== "ready") {
+    return { error: "Not authenticated" };
+  }
   try {
-    const extracted = await extractArticle(rawUrl);
-    const convex = await getAuthedConvex();
-    const id = await convex.mutation(api.articles.save, extracted);
-    return { id };
+    const saved = await saveSubmittedArticle(viewer.convex, { url });
+    revalidatePath("/");
+    revalidatePath("/saved");
+    return { id: saved.id };
   } catch (error) {
-    const message =
-      error instanceof Error ? error.message : "Could not save that article.";
-    return { error: message };
+    return { error: readerErrorMessage(error, "Could not save that article.") };
+  }
+}
+
+export async function collectArticlesNow(): Promise<
+  { added: number } | { error: string }
+> {
+  const viewer = await openViewer();
+  if (viewer.status !== "ready") {
+    return { error: "Not authenticated" };
+  }
+  try {
+    const result = await collectSearch(viewer.convex, { force: true });
+    revalidatePath("/");
+    return { added: result.added };
+  } catch (error) {
+    return { error: readerErrorMessage(error, "Could not collect articles.") };
   }
 }

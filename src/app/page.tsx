@@ -1,20 +1,38 @@
-"use client";
-
 import { Suspense } from "react";
-import { Show } from "@clerk/nextjs";
-import { Authenticated, AuthLoading, Unauthenticated } from "convex/react";
-import { LoginSurface } from "@/components/login-surface";
+import type { Metadata } from "next";
+import { LandingPage } from "@/components/landing/landing-page";
 import { HomeView } from "@/components/home-view";
 import { Skeleton } from "@/components/ui/skeleton";
+import { readerErrorMessage } from "@/lib/convex-request";
+import type { ArticleSummary, FindSummary } from "@/lib/reader-api";
+import {
+  openViewer,
+  readArticles,
+  readFinds,
+  readLatestBrief,
+} from "@/lib/reader-server";
 
-function AuthGateFallback() {
+export const maxDuration = 60;
+
+export const metadata: Metadata = {
+  title: "Queue — A quiet place to read",
+  description:
+    "Save articles, follow sources you trust, and read them in a quiet editorial view. Research briefs and an OAuth MCP server for your agents.",
+  openGraph: {
+    title: "Queue — A quiet place to read",
+    description:
+      "Save articles, follow sources you trust, and read them in a quiet editorial view. Research briefs and an OAuth MCP server for your agents.",
+  },
+};
+
+function HomeFallback() {
   return (
-    <main className="flex min-h-dvh flex-col bg-[#0c0c0c] px-5 pt-16">
-      <Skeleton className="mx-auto mb-6 h-10 w-40 rounded-lg bg-white/8" />
+    <main className="flex min-h-dvh flex-col bg-body px-5 pt-16 text-primary">
+      <Skeleton className="mx-auto mb-6 h-10 w-40 rounded-lg bg-muted" />
       <div className="mx-auto flex w-full max-w-xl flex-col gap-4">
-        <Skeleton className="h-12 rounded-xl bg-white/8" />
-        <Skeleton className="h-12 rounded-xl bg-white/8" />
-        <Skeleton className="h-12 rounded-xl bg-white/8" />
+        <Skeleton className="h-12 rounded-xl bg-muted" />
+        <Skeleton className="h-12 rounded-xl bg-muted" />
+        <Skeleton className="h-12 rounded-xl bg-muted" />
       </div>
     </main>
   );
@@ -22,37 +40,57 @@ function AuthGateFallback() {
 
 function ConvexAuthMismatch() {
   return (
-    <main className="flex min-h-dvh flex-col items-center justify-center bg-[#0c0c0c] px-6 text-center text-[#f4f4f4]">
-      <p className="text-[1.35rem] font-semibold tracking-tight">Queue</p>
-      <p className="mt-3 max-w-md text-[15px] leading-6 text-white/55">
+    <main className="flex min-h-dvh flex-col items-center justify-center bg-body px-6 text-center text-primary">
+      <p className="font-serif text-[1.7rem] font-semibold tracking-[-0.04em]">
+        Q
+      </p>
+      <p className="mt-3 max-w-md text-[15px] leading-6 text-secondary">
         Signed in with Clerk, but Convex has not accepted the session token yet.
         Create the Clerk JWT template named{" "}
-        <span className="text-white/80">convex</span> (or enable the Convex
+        <span className="text-primary">convex</span> (or enable the Convex
         integration), then reload.
       </p>
     </main>
   );
 }
 
+async function HomeContent() {
+  const viewer = await openViewer();
+  if (viewer.status === "signed-out") {
+    return <LandingPage />;
+  }
+  if (viewer.status === "missing-convex-token") {
+    return <ConvexAuthMismatch />;
+  }
+
+  let finds: FindSummary[] = [];
+  let articles: ArticleSummary[] = [];
+  let brief: ArticleSummary | null = null;
+  let loadError: string | null = null;
+  try {
+    [finds, articles, brief] = await Promise.all([
+      readFinds(viewer.convex),
+      readArticles(viewer.convex),
+      readLatestBrief(viewer.convex),
+    ]);
+  } catch (error) {
+    loadError = readerErrorMessage(error, "Could not collect articles.");
+  }
+
+  return (
+    <HomeView
+      finds={finds}
+      articles={articles}
+      brief={brief}
+      loadError={loadError}
+    />
+  );
+}
+
 export default function Home() {
   return (
-    <>
-      <Show when="signed-out">
-        <LoginSurface />
-      </Show>
-      <Show when="signed-in">
-        <AuthLoading>
-          <AuthGateFallback />
-        </AuthLoading>
-        <Authenticated>
-          <Suspense fallback={<AuthGateFallback />}>
-            <HomeView />
-          </Suspense>
-        </Authenticated>
-        <Unauthenticated>
-          <ConvexAuthMismatch />
-        </Unauthenticated>
-      </Show>
-    </>
+    <Suspense fallback={<HomeFallback />}>
+      <HomeContent />
+    </Suspense>
   );
 }

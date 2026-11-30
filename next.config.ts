@@ -4,7 +4,15 @@ const nextConfig: NextConfig = {
   cacheComponents: true,
   partialPrefetching: true,
   devIndicators: false,
-  serverExternalPackages: ["@extractus/article-extractor"],
+  images: {
+    qualities: [75, 90],
+    // Article photos come from whatever sites the reader follows.
+    remotePatterns: [
+      { protocol: "https", hostname: "**" },
+      { protocol: "http", hostname: "**" },
+    ],
+  },
+  serverExternalPackages: ["@extractus/article-extractor", "unpdf", "pdfjs-dist"],
   turbopack: {
     rules: {
       "*.css": {

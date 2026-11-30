@@ -1,136 +1,384 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { Button } from "@astryxdesign/core/Button";
+import { Heading } from "@astryxdesign/core/Heading";
+import { VStack } from "@astryxdesign/core/Stack";
+import { Text } from "@astryxdesign/core/Text";
 import Link from "next/link";
-import { useQuery } from "convex/react";
-import { api } from "../../convex/_generated/api";
-import { collectFindsAction, prepareFindsAction } from "@/app/collect-finds";
+import { useRouter } from "next/navigation";
+import { collectArticlesNow } from "@/app/actions";
 import { AppChrome } from "@/components/app-chrome";
-import { SavedArticleRow } from "@/components/saved-article-row";
-import { Button } from "@/components/ui/button";
-import { Skeleton } from "@/components/ui/skeleton";
+import { ArticleRow } from "@/components/article-row";
+import {
+  PageFrame,
+  SectionHeader,
+} from "@/components/chrome/primitives";
+import { imageSlot, resizedImage } from "@/lib/resized-image";
+import {
+  ApiError,
+  readerApi,
+  type ArticleSummary,
+  type FindSummary,
+} from "@/lib/reader-api";
+import { cleanDisplayText, hostOf } from "../../shared/text-clean";
 
-const SAVED_PREVIEW = 5;
+type Find = FindSummary;
 
-export function HomeView() {
-  const finds = useQuery(api.finds.list);
-  const articles = useQuery(api.articles.list);
-  const [pending, setPending] = useState(false);
-  const [message, setMessage] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const preparing = useRef(false);
-  const needsArticle = finds?.some((find) => !find.articleId) ?? false;
+let homeSearch: Promise<{ added: number; scheduled: boolean }> | null = null;
+const findOpens = new Map<string, Promise<{ added: number }>>();
 
-  useEffect(() => {
-    if (!needsArticle || preparing.current) {
-      return;
-    }
-    preparing.current = true;
-    void prepareFindsAction().then((result) => {
-      preparing.current = false;
-      if ("error" in result) {
-        setError(result.error);
+function requestHomeSearch() {
+  if (!homeSearch) {
+    const task = readerApi<{ added: number; scheduled: boolean }>("/api/search", {
+      method: "POST",
+      body: "{}",
+    }).finally(() => {
+      if (homeSearch === task) {
+        homeSearch = null;
       }
     });
-  }, [needsArticle]);
+    homeSearch = task;
+  }
+  return homeSearch;
+}
+
+function requestFindOpen(pendingKey: string) {
+  const existing = findOpens.get(pendingKey);
+  if (existing) {
+    return existing;
+  }
+  const task = readerApi<{ added: number }>("/api/finds", {
+    method: "POST",
+    body: "{}",
+  }).finally(() => {
+    if (findOpens.get(pendingKey) === task) {
+      findOpens.delete(pendingKey);
+    }
+  });
+  findOpens.set(pendingKey, task);
+  return task;
+}
+
+function HighlightCard({
+  find,
+  eager = false,
+}: {
+  find: Find;
+  eager?: boolean;
+}) {
+  const [failedImage, setFailedImage] = useState<string>();
+  const imageUrl = find.imageUrl;
+  const hasImage = Boolean(imageUrl) && failedImage !== imageUrl;
+  const title = cleanDisplayText(find.title);
+
+  return (
+    <Link
+      href={find.articleId ? `/read/${find.articleId}` : find.url}
+      className="queue-focus queue-highlight-card"
+    >
+      {hasImage ? (
+        // Article images can come from any of the user's source sites.
+        // eslint-disable-next-line @next/next/no-img-element
+        <img
+          src={imageUrl ? resizedImage(imageUrl, imageSlot.highlight) : ""}
+          alt=""
+          loading={eager ? "eager" : "lazy"}
+          decoding="async"
+          onError={() => setFailedImage(imageUrl)}
+          className="absolute inset-0 h-full w-full object-cover"
+        />
+      ) : null}
+      <span
+        className="queue-highlight-scrim"
+        data-plain={hasImage ? undefined : "true"}
+      >
+        <h3 className="queue-highlight-title">{title}</h3>
+      </span>
+    </Link>
+  );
+}
+
+export function HomeView({
+  finds,
+  articles,
+  brief = null,
+  loadError = null,
+}: {
+  finds: Find[];
+  articles: ArticleSummary[];
+  brief?: ArticleSummary | null;
+  loadError?: string | null;
+}) {
+  const router = useRouter();
+  const refresh = useRef(router.refresh);
+  useEffect(() => {
+    refresh.current = router.refresh;
+  }, [router.refresh]);
+  const [pending, setPending] = useState(false);
+  const [message, setMessage] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(loadError);
+  const pendingKey = finds
+    .filter((find) => !find.articleId)
+    .map((find) => find._id)
+    .join("\n");
+  const showFindButton = process.env.NODE_ENV === "development";
+
+  useEffect(() => {
+    let cancelled = false;
+    void requestHomeSearch()
+      .then((result) => {
+        if (!cancelled && result.added > 0) {
+          refresh.current();
+        }
+      })
+      .catch((caught: unknown) => {
+        if (!cancelled) {
+          setError(
+            caught instanceof ApiError
+              ? caught.message
+              : "Could not collect articles.",
+          );
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!pendingKey) {
+      return;
+    }
+    let cancelled = false;
+    void requestFindOpen(pendingKey)
+      .then((result) => {
+        if (!cancelled && result.added > 0) {
+          refresh.current();
+        }
+      })
+      .catch((caught: unknown) => {
+        if (!cancelled) {
+          setError(
+            caught instanceof ApiError
+              ? caught.message
+              : "Could not open those articles.",
+          );
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [pendingKey]);
 
   async function onCollect() {
     setPending(true);
     setMessage(null);
     setError(null);
-    const result = await collectFindsAction();
-    setPending(false);
-    if ("error" in result) {
-      setError(result.error);
-      return;
+    try {
+      const result = await collectArticlesNow();
+      if ("error" in result) {
+        setError(result.error);
+        return;
+      }
+      setMessage(
+        result.added === 0
+          ? "No new matching articles."
+          : `Added ${result.added} new ${result.added === 1 ? "article" : "articles"}.`,
+      );
+      router.refresh();
+    } catch (caught) {
+      setError(
+        caught instanceof Error ? caught.message : "Could not collect articles.",
+      );
+    } finally {
+      setPending(false);
     }
-    setMessage(
-      result.added === 0
-        ? "No new matching articles."
-        : `Added ${result.added} new ${result.added === 1 ? "article" : "articles"}.`,
-    );
   }
 
-  const preview = (articles ?? []).slice(0, SAVED_PREVIEW);
+  const highlightCandidates = finds.filter((find) => find.imageUrl);
+  const highlights = (highlightCandidates.length ? highlightCandidates : finds).slice(
+    0,
+    4,
+  );
+  const highlightIds = new Set(highlights.map((find) => find._id));
+  const listFinds = finds.filter((find) => !highlightIds.has(find._id));
+  const hasArticleItems = Boolean(brief) || listFinds.length > 0;
+  const showArticlesSection =
+    hasArticleItems || finds.length === 0 || showFindButton || Boolean(message) || Boolean(error);
 
   return (
     <AppChrome>
-      <section
-        className="queue-frame mx-auto w-full flex-1 pb-28 pt-5 md:pb-36 md:pt-9"
-        aria-label="Home"
-      >
-        <div className="mb-1.5 flex items-center justify-between gap-3 md:mb-3">
-          <h2 className="queue-section-label mb-0">New</h2>
-          <Button
-            type="button"
-            onClick={onCollect}
-            disabled={pending}
-            className="h-9 rounded-full px-4 text-sm md:h-11 md:px-5"
+      <PageFrame label="Home" className="gap-6 sm:gap-8">
+        <Heading level={1} className="sr-only text-3xl">
+          Home
+        </Heading>
+
+        <VStack
+          as="section"
+          gap={0}
+          aria-labelledby="highlights-heading"
+          className="min-w-0"
+        >
+          <Heading
+            level={2}
+            id="highlights-heading"
+            className="sr-only text-2xl font-semibold tracking-tight"
           >
-            {pending ? "Finding…" : "Find articles"}
-          </Button>
-        </div>
-        {message ? <p className="mb-2 text-sm text-white/55">{message}</p> : null}
-        {error ? (
-          <p className="mb-2 text-sm text-red-300" role="alert">
-            {error}
-          </p>
-        ) : null}
-        {finds === undefined ? (
-          <div className="flex flex-col gap-4">
-            <Skeleton className="h-12 rounded-xl bg-white/8" />
-            <Skeleton className="h-12 rounded-xl bg-white/8" />
-          </div>
-        ) : finds.length === 0 ? (
-          <p className="pt-2 text-[15px] leading-6 text-white/45 md:text-lg">
-            No new articles yet.
-          </p>
-        ) : (
-          <ul className="flex flex-col">
-            {finds.map((find) =>
-              find.articleId ? (
-                <SavedArticleRow
-                  key={find._id}
-                  article={{
-                    _id: find.articleId,
-                    title: find.title,
-                    imageUrl: find.imageUrl,
-                  }}
-                />
-              ) : (
-                <SavedArticleRow
-                  key={find._id}
-                  pending
-                  article={{ _id: find._id, title: find.title }}
-                />
-              ),
+            Highlights
+          </Heading>
+          {highlights.length ? (
+            <div className="queue-highlights min-w-0">
+              <div
+                className="queue-highlight-scroller"
+                aria-label="Highlighted articles"
+                role="region"
+              >
+                {highlights.map((find, index) => (
+                  <HighlightCard
+                    key={find._id}
+                    find={find}
+                    eager={index === 0}
+                  />
+                ))}
+              </div>
+            </div>
+          ) : (
+            <VStack gap={2} paddingBlock={5} hAlign="start">
+              <Text color="secondary">
+                Highlights from your sources will appear here.
+              </Text>
+              <Button
+                as={Link}
+                href="/settings"
+                label="Edit topics and sources"
+                variant="ghost"
+                size="sm"
+              />
+            </VStack>
+          )}
+        </VStack>
+
+        {/* Continue reading — reserved slot for engagement.maxProgress cards */}
+
+        {showArticlesSection && (
+          <VStack as="section" gap={2} aria-labelledby="for-you-heading">
+            <SectionHeader
+              id="for-you-heading"
+              title="For you"
+              action={
+                showFindButton ? (
+                  <Button
+                    label={pending ? "Finding…" : "Find articles"}
+                    onClick={onCollect}
+                    isLoading={pending}
+                    variant="ghost"
+                    size="sm"
+                  />
+                ) : undefined
+              }
+            />
+            {message && (
+              <Text as="p" type="supporting" role="status">
+                {message}
+              </Text>
             )}
-          </ul>
+            {error && (
+              <Text as="p" className="text-destructive" role="alert">
+                {error}
+              </Text>
+            )}
+            {hasArticleItems ? (
+              <VStack as="ul" gap={0}>
+                {brief && (
+                  <ArticleRow
+                    key={brief._id}
+                    article={{
+                      title: brief.title,
+                      href: `/read/${brief._id}`,
+                      url: brief.url,
+                      saved: articles.some(
+                        (article) => article.url === brief.url,
+                      ),
+                      source: brief.source || "Brief",
+                      host: hostOf(brief.url),
+                      imageUrl: brief.imageUrl,
+                      excerpt: brief.excerpt,
+                      publishedAt: brief.publishedAt,
+                      wordCount: brief.wordCount,
+                    }}
+                  />
+                )}
+                {listFinds.map((find) => (
+                  <ArticleRow
+                    key={find._id}
+                    article={{
+                      title: find.title,
+                      href: find.articleId
+                        ? `/read/${find.articleId}`
+                        : find.url,
+                      url: find.url,
+                      saved:
+                        find.status === "saved" ||
+                        articles.some(
+                          (article) =>
+                            article.url === find.url ||
+                            article._id === find.articleId,
+                        ),
+                      source: find.host,
+                      host: find.host,
+                      imageUrl: find.imageUrl,
+                      excerpt: find.excerpt,
+                      publishedAt: find.publishedAt,
+                    }}
+                  />
+                ))}
+              </VStack>
+            ) : (
+              <VStack paddingBlock={6}>
+                <Text color="secondary">
+                  {finds.length > 0
+                    ? "Everything new is highlighted above."
+                    : "No new articles yet."}
+                </Text>
+              </VStack>
+            )}
+          </VStack>
         )}
 
-        <div className="mb-1.5 mt-10 flex items-baseline justify-between gap-3 md:mb-3 md:mt-14">
-          <h2 className="queue-section-label mb-0">Saved</h2>
-          <Link href="/saved" className="text-sm text-white/55 hover:text-white md:text-base">
-            All
-          </Link>
-        </div>
-        {articles === undefined ? (
-          <div className="flex flex-col gap-4">
-            <Skeleton className="h-12 rounded-xl bg-white/8 md:h-16" />
-            <Skeleton className="h-12 rounded-xl bg-white/8 md:h-16" />
-          </div>
-        ) : articles.length === 0 ? (
-          <p className="pt-2 text-[15px] leading-6 text-white/45 md:text-lg">
-            Nothing saved yet. Tap + to paste a URL.
-          </p>
-        ) : (
-          <ul className="flex flex-col">
-            {preview.map((article) => (
-              <SavedArticleRow key={article._id} article={article} />
-            ))}
-          </ul>
-        )}
-      </section>
+        <VStack as="section" gap={2} aria-labelledby="saved-heading">
+          <SectionHeader
+            id="saved-heading"
+            title="Saved"
+            href="/saved"
+            actionLabel="See all →"
+          />
+          {articles.length ? (
+            <VStack as="ul" gap={0}>
+              {articles.slice(0, 5).map((article) => (
+                <ArticleRow
+                  key={article._id}
+                  article={{
+                    ...article,
+                    href: `/read/${article._id}`,
+                    url: article.url,
+                    saved: true,
+                    source: article.author || article.source || "Saved article",
+                    host: hostOf(article.url),
+                    imageUrl: article.imageUrl,
+                  }}
+                />
+              ))}
+            </VStack>
+          ) : (
+            <VStack paddingBlock={6}>
+              <Text color="secondary">
+                Nothing saved yet. Tap + to paste a URL.
+              </Text>
+            </VStack>
+          )}
+        </VStack>
+      </PageFrame>
     </AppChrome>
   );
 }

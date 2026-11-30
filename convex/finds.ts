@@ -237,7 +237,7 @@ export const storeExtractedForUser = internalMutation({
   },
 });
 
-/** Cron path. The public mutation never accepts a caller-supplied user id. */
+/** Internal path. The public mutation never accepts a caller-supplied user id. */
 export const storeForUser = internalMutation({
   args: {
     userId: v.string(),

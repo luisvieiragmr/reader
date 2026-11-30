@@ -1,4 +1,5 @@
 import { clerkMiddleware, createRouteMatcher } from "@clerk/nextjs/server";
+import { NextResponse } from "next/server";
 
 const isPublicRoute = createRouteMatcher([
   "/",
@@ -9,7 +10,32 @@ const isPublicRoute = createRouteMatcher([
   "/api/mcp(.*)",
 ]);
 
+const isReaderApi = createRouteMatcher([
+  "/api/search",
+  "/api/chat",
+  "/api/preferences",
+  "/api/engagement",
+  "/api/finds",
+  "/api/articles(.*)",
+]);
+
 export default clerkMiddleware(async (auth, req) => {
+  const url = new URL(req.url);
+  if (url.pathname === "/saved" && url.searchParams.get("tab") === "search") {
+    url.pathname = "/chat";
+    url.search = "";
+    return NextResponse.redirect(url);
+  }
+  if (isReaderApi(req)) {
+    const bearer = req.headers.get("authorization")?.toLowerCase().startsWith("bearer ");
+    const { userId } = bearer
+      ? await auth({ acceptsToken: "oauth_token" })
+      : await auth();
+    if (!userId) {
+      return Response.json({ error: "Not authenticated" }, { status: 401 });
+    }
+    return;
+  }
   if (!isPublicRoute(req)) {
     const signInUrl = new URL("/sign-in", req.url);
     signInUrl.searchParams.set("redirect_url", req.url);

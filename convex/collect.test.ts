@@ -6,58 +6,6 @@ import schema from "./schema";
 
 const modules = import.meta.glob("./**/*.ts");
 
-test("due users are enabled preferences whose next run has passed", async () => {
-  const t = convexTest(schema, modules);
-  const now = 1_000_000;
-  await t.run(async (ctx) => {
-    await ctx.db.insert("preferences", {
-      userId: "https://clerk.example.com|due",
-      topics: ["AI"],
-      cadence: "daily",
-      enabled: true,
-      nextRunAt: now - 1,
-    });
-    await ctx.db.insert("sources", {
-      userId: "https://clerk.example.com|due",
-      url: "https://lobste.rs/",
-      host: "lobste.rs",
-      position: 0,
-    });
-    await ctx.db.insert("preferences", {
-      userId: "https://clerk.example.com|later",
-      topics: ["AI"],
-      cadence: "daily",
-      enabled: true,
-      nextRunAt: now + 10,
-    });
-    await ctx.db.insert("preferences", {
-      userId: "https://clerk.example.com|off",
-      topics: ["AI"],
-      cadence: "daily",
-      enabled: false,
-      nextRunAt: now - 1,
-    });
-    await ctx.db.insert("preferences", {
-      userId: "https://clerk.example.com|unset",
-      topics: ["AI"],
-      cadence: "daily",
-      enabled: true,
-      nextRunAt: null,
-    });
-  });
-
-  const due = await t.query(internal.settings.due, { now });
-  expect(due).toEqual([
-    {
-      userId: "https://clerk.example.com|due",
-      topics: ["AI"],
-      cadence: "daily",
-      nextRunAt: now - 1,
-      sources: [{ url: "https://lobste.rs/", host: "lobste.rs" }],
-    },
-  ]);
-});
-
 test("the next run advances once for the due time that was read", async () => {
   const t = convexTest(schema, modules);
   const userId = "https://clerk.example.com|due";
@@ -65,7 +13,6 @@ test("the next run advances once for the due time that was read", async () => {
     await ctx.db.insert("preferences", {
       userId,
       topics: ["AI"],
-      cadence: "weekly",
       enabled: true,
       nextRunAt: 10,
     });

@@ -33,6 +33,7 @@ type Env = {
   readonly CLERK_JWT_ISSUER_DOMAIN: string;
   readonly EXA_API_KEY: string;
   readonly MCP_RESOURCE_URL: string | undefined;
+  readonly OPENAI_API_KEY: string | undefined;
 };
 
 /**

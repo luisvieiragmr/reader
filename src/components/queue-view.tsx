@@ -1,72 +1,120 @@
 "use client";
 
-import { useSearchParams } from "next/navigation";
-import { useQuery } from "convex/react";
-import { api } from "../../convex/_generated/api";
-import { AppChrome, getQueueTab } from "@/components/app-chrome";
-import { SavedArticleRow } from "@/components/saved-article-row";
-import { Skeleton } from "@/components/ui/skeleton";
 import { useState } from "react";
+import { Button } from "@astryxdesign/core/Button";
+import { EmptyState } from "@astryxdesign/core/EmptyState";
+import { Heading } from "@astryxdesign/core/Heading";
+import { VStack } from "@astryxdesign/core/Stack";
+import { Text } from "@astryxdesign/core/Text";
+import { Bookmark } from "lucide-react";
+import Link from "next/link";
+import { AddUrlForm } from "@/components/add-url-form";
+import { AppChrome } from "@/components/app-chrome";
+import {
+  PageFrame,
+  SectionHeader,
+} from "@/components/chrome/primitives";
+import { SavedArticleRow } from "@/components/saved-article-row";
+import type { ArticleSummary } from "@/lib/reader-api";
 
-export function QueueView() {
-  const articles = useQuery(api.articles.list);
-  const searchParams = useSearchParams();
-  const tab = getQueueTab(searchParams.get("tab"));
-  const [query, setQuery] = useState("");
-
-  const filtered = (articles ?? []).filter((article) => {
-    if (tab !== "search" || !query.trim()) {
-      return true;
-    }
-    const haystack =
-      `${article.title} ${article.author ?? ""} ${article.source ?? ""}`.toLowerCase();
-    return haystack.includes(query.trim().toLowerCase());
-  });
+export function QueueView({
+  articles,
+  loadError = null,
+}: {
+  articles: ArticleSummary[];
+  loadError?: string | null;
+}) {
+  const [addingUrl, setAddingUrl] = useState(false);
+  const groups = groupArticles(articles);
 
   return (
     <AppChrome>
-      {tab === "search" ? (
-        <div className="queue-frame mx-auto w-full px-[1.15rem] pt-4 md:px-[clamp(2.5rem,5vw,5.5rem)] md:pt-6">
-          <input
-            type="search"
-            value={query}
-            onChange={(event) => setQuery(event.target.value)}
-            placeholder="Search the queue"
-            aria-label="Search the queue"
-            className="h-11 w-full rounded-full border border-white/10 bg-white/6 px-4 text-[15px] text-white outline-none placeholder:text-white/35 md:h-12 md:text-base"
-          />
-        </div>
-      ) : null}
-
-      <section
-        className="queue-frame mx-auto w-full flex-1 px-[1.15rem] pb-28 pt-5 md:px-[clamp(2.5rem,5vw,5.5rem)] md:pb-36 md:pt-9"
-        aria-label="Saved articles"
-      >
-        {articles === undefined ? (
-          <div className="flex flex-col gap-5">
-            <Skeleton className="h-12 rounded-xl bg-white/8 md:h-20" />
-            <Skeleton className="h-12 rounded-xl bg-white/8 md:h-20" />
-            <Skeleton className="h-12 rounded-xl bg-white/8 md:h-20" />
-          </div>
-        ) : filtered.length === 0 ? (
-          <p className="pt-6 text-[15px] leading-6 text-white/45 md:text-lg">
-            {articles.length === 0
-              ? "Nothing saved yet. Tap + to paste a URL."
-              : "No matches in the queue."}
-          </p>
+      <PageFrame label="Saved articles" className="gap-6 sm:gap-8">
+        <Heading level={1} className="sr-only text-3xl">
+          Saved
+        </Heading>
+        {loadError ? (
+          <VStack paddingBlock={6}>
+            <Text as="p" className="text-destructive" role="alert">
+              {loadError}
+            </Text>
+          </VStack>
+        ) : articles.length === 0 ? (
+          <VStack gap={6} paddingBlock={8} hAlign="center" className="w-full">
+            <EmptyState
+              headingLevel={2}
+              icon={<Bookmark className="size-6" strokeWidth={1.75} />}
+              title="Nothing saved yet"
+              description="Save an article URL to read it distraction-free, or browse fresh picks on Home."
+              actions={
+                <>
+                  <Button
+                    label={addingUrl ? "Hide URL form" : "Save a URL"}
+                    variant="primary"
+                    onClick={() => setAddingUrl((open) => !open)}
+                  />
+                  <Button
+                    as={Link}
+                    href="/"
+                    label="Browse Home"
+                    variant="secondary"
+                  />
+                </>
+              }
+            />
+            {addingUrl ? (
+              <VStack className="w-full max-w-lg">
+                <AddUrlForm onCancel={() => setAddingUrl(false)} />
+              </VStack>
+            ) : null}
+          </VStack>
         ) : (
-          <>
-            <p className="queue-section-label mb-1.5 text-[0.92rem] text-[#8d8d8d] md:mb-3 md:text-[1.15rem]">
-              Older
-            </p>
-            <ul className="flex flex-col">
-              {filtered.map((article) => (
-                <SavedArticleRow key={article._id} article={article} />
-              ))}
-            </ul>
-          </>
+          <VStack gap={6} className="w-full">
+            {groups.map((group) => (
+              <VStack
+                key={group.label}
+                as="section"
+                gap={2}
+                aria-labelledby={`saved-${group.label}`}
+              >
+                <SectionHeader
+                  id={`saved-${group.label}`}
+                  title={group.label}
+                />
+                <VStack as="ul" gap={0}>
+                  {group.items.map((article) => (
+                    <SavedArticleRow key={article._id} article={article} />
+                  ))}
+                </VStack>
+              </VStack>
+            ))}
+          </VStack>
         )}
-      </section>
+      </PageFrame>
     </AppChrome>
   );
+}
+
+function groupArticles(articles: ArticleSummary[]) {
+  const startOfToday = new Date();
+  startOfToday.setHours(0, 0, 0, 0);
+  const startOfYesterday = new Date(startOfToday);
+  startOfYesterday.setDate(startOfYesterday.getDate() - 1);
+  const today = startOfToday.getTime();
+  const yesterday = startOfYesterday.getTime();
+  const groups = [
+    { label: "Today", items: [] as ArticleSummary[] },
+    { label: "Yesterday", items: [] as ArticleSummary[] },
+    { label: "Older", items: [] as ArticleSummary[] },
+  ];
+  for (const article of articles) {
+    if (article._creationTime >= today) {
+      groups[0].items.push(article);
+    } else if (article._creationTime >= yesterday) {
+      groups[1].items.push(article);
+    } else {
+      groups[2].items.push(article);
+    }
+  }
+  return groups.filter((group) => group.items.length > 0);
 }

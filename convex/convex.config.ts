@@ -6,6 +6,7 @@ const app = defineApp({
     CLERK_JWT_ISSUER_DOMAIN: v.string(),
     EXA_API_KEY: v.string(),
     MCP_RESOURCE_URL: v.optional(v.string()),
+    OPENAI_API_KEY: v.optional(v.string()),
   },
 });
 

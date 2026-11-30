@@ -1,6 +1,7 @@
 import { mutation, query } from "./_generated/server";
 import type { MutationCtx } from "./_generated/server";
 import { v } from "convex/values";
+import { recordSignal } from "./activity";
 import { requireUserId } from "./lib/auth";
 import { articleDoc, articleSummary } from "./lib/validators";
 import type { Id } from "./_generated/dataModel";
@@ -29,11 +30,13 @@ type SaveFields = {
   wordCount: number;
 };
 
+type Origin = "saved" | "found" | "brief";
+
 export async function upsertArticle(
   ctx: MutationCtx,
   userId: string,
   args: SaveFields,
-  origin: "saved" | "found",
+  origin: Origin,
 ): Promise<Id<"articles">> {
   const existing = await ctx.db
     .query("articles")
@@ -43,10 +46,7 @@ export async function upsertArticle(
     .unique();
 
   if (existing) {
-    // A manual save promotes a found article into the queue.
-    // A later find must not pull a saved article back out.
-    const nextOrigin =
-      origin === "saved" || existing.origin !== "found" ? "saved" : "found";
+    const nextOrigin = mergeOrigin(existing.origin, origin);
     await ctx.db.patch("articles", existing._id, {
       title: args.title,
       author: args.author,
@@ -68,21 +68,34 @@ export async function upsertArticle(
   });
 }
 
-function toSummary(
-  row: {
-    _id: Id<"articles">;
-    _creationTime: number;
-    userId?: string;
-    url: string;
-    title: string;
-    author?: string;
-    source?: string;
-    publishedAt?: number;
-    excerpt?: string;
-    imageUrl?: string;
-    wordCount: number;
-  },
-) {
+/** A manual save always wins. A find never pulls a saved or brief article back. */
+function mergeOrigin(existing: Origin | undefined, incoming: Origin): Origin {
+  if (incoming === "saved" || existing === undefined || existing === "saved") {
+    return "saved";
+  }
+  if (incoming === "brief" || existing === "brief") {
+    return "brief";
+  }
+  return "found";
+}
+
+function isSaved(origin: Origin | undefined) {
+  return origin === undefined || origin === "saved";
+}
+
+function toSummary(row: {
+  _id: Id<"articles">;
+  _creationTime: number;
+  userId?: string;
+  url: string;
+  title: string;
+  author?: string;
+  source?: string;
+  publishedAt?: number;
+  excerpt?: string;
+  imageUrl?: string;
+  wordCount: number;
+}) {
   return {
     _id: row._id,
     _creationTime: row._creationTime,
@@ -108,9 +121,7 @@ export const list = query({
       .withIndex("by_user", (q) => q.eq("userId", userId))
       .order("desc")
       .take(100);
-    return rows
-      .filter((row) => row.origin !== "found")
-      .map(toSummary);
+    return rows.filter((row) => isSaved(row.origin)).map(toSummary);
   },
 });
 
@@ -146,6 +157,32 @@ export const save = mutation({
   returns: v.id("articles"),
   handler: async (ctx, args) => {
     const userId = await requireUserId(ctx);
-    return await upsertArticle(ctx, userId, args, "saved");
+    const id = await upsertArticle(ctx, userId, args, "saved");
+    await recordSignal(ctx, {
+      userId,
+      articleId: id,
+      saved: true,
+      opens: 0,
+      dwellMs: 0,
+      maxProgress: 0,
+      now: Date.now(),
+    });
+    return id;
+  },
+});
+
+export const latestBrief = query({
+  args: {},
+  returns: v.union(articleSummary, v.null()),
+  handler: async (ctx) => {
+    const userId = await requireUserId(ctx);
+    const [brief] = await ctx.db
+      .query("articles")
+      .withIndex("by_user_and_origin", (q) =>
+        q.eq("userId", userId).eq("origin", "brief"),
+      )
+      .order("desc")
+      .take(1);
+    return brief ? toSummary(brief) : null;
   },
 });

@@ -1,0 +1,329 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-11-29T16:55:00.000Z",
+  "title": "Design System: Queue",
+  "extensions": {
+    "colorMeta": {
+      "canvas": {
+        "role": "neutral",
+        "displayName": "Reader black",
+        "canonical": "#0c0c0c",
+        "tonalRamp": ["oklch(15.0% 0.000 0.0)", "oklch(26.0% 0.000 0.0)", "oklch(38.0% 0.000 0.0)", "oklch(49.0% 0.000 0.0)", "oklch(61.0% 0.000 0.0)", "oklch(72.0% 0.000 0.0)", "oklch(84.0% 0.000 0.0)", "oklch(95.0% 0.000 0.0)"]
+      },
+      "foreground": {
+        "role": "neutral",
+        "displayName": "Page white",
+        "canonical": "#f4f4f4",
+        "tonalRamp": ["oklch(15.0% 0.000 0.0)", "oklch(26.0% 0.000 0.0)", "oklch(38.0% 0.000 0.0)", "oklch(49.0% 0.000 0.0)", "oklch(61.0% 0.000 0.0)", "oklch(72.0% 0.000 0.0)", "oklch(84.0% 0.000 0.0)", "oklch(95.0% 0.000 0.0)"]
+      },
+      "component-text": {
+        "role": "neutral",
+        "displayName": "Component white",
+        "canonical": "#ffffff",
+        "tonalRamp": ["oklch(15.0% 0.000 0.0)", "oklch(26.0% 0.000 0.0)", "oklch(38.0% 0.000 0.0)", "oklch(49.0% 0.000 0.0)", "oklch(61.0% 0.000 0.0)", "oklch(72.0% 0.000 0.0)", "oklch(84.0% 0.000 0.0)", "oklch(95.0% 0.000 0.0)"]
+      },
+      "paper": {
+        "role": "neutral",
+        "displayName": "Paper",
+        "canonical": "#f5f3ee",
+        "tonalRamp": ["oklch(15.0% 0.007 88.6)", "oklch(26.0% 0.007 88.6)", "oklch(38.0% 0.007 88.6)", "oklch(49.0% 0.007 88.6)", "oklch(61.0% 0.007 88.6)", "oklch(72.0% 0.007 88.6)", "oklch(84.0% 0.007 88.6)", "oklch(95.0% 0.007 88.6)"]
+      },
+      "reading": {
+        "role": "neutral",
+        "displayName": "Reading gray",
+        "canonical": "#e7e5e0",
+        "tonalRamp": ["oklch(15.0% 0.007 88.6)", "oklch(26.0% 0.007 88.6)", "oklch(38.0% 0.007 88.6)", "oklch(49.0% 0.007 88.6)", "oklch(61.0% 0.007 88.6)", "oklch(72.0% 0.007 88.6)", "oklch(84.0% 0.007 88.6)", "oklch(95.0% 0.007 88.6)"]
+      },
+      "lede": {
+        "role": "neutral",
+        "displayName": "Lede",
+        "canonical": "#c8c6c1",
+        "tonalRamp": ["oklch(15.0% 0.007 88.7)", "oklch(26.0% 0.007 88.7)", "oklch(38.0% 0.007 88.7)", "oklch(49.0% 0.007 88.7)", "oklch(61.0% 0.007 88.7)", "oklch(72.0% 0.007 88.7)", "oklch(84.0% 0.007 88.7)", "oklch(95.0% 0.007 88.7)"]
+      },
+      "meta": {
+        "role": "neutral",
+        "displayName": "Meta",
+        "canonical": "#9a9891",
+        "tonalRamp": ["oklch(15.0% 0.010 93.6)", "oklch(26.0% 0.010 93.6)", "oklch(38.0% 0.010 93.6)", "oklch(49.0% 0.010 93.6)", "oklch(61.0% 0.010 93.6)", "oklch(72.0% 0.010 93.6)", "oklch(84.0% 0.010 93.6)", "oklch(95.0% 0.010 93.6)"]
+      },
+      "muted-foreground": {
+        "role": "neutral",
+        "displayName": "Muted label",
+        "canonical": "oklch(0.68 0.01 70)",
+        "tonalRamp": ["oklch(15.0% 0.010 70.0)", "oklch(26.0% 0.010 70.0)", "oklch(38.0% 0.010 70.0)", "oklch(49.0% 0.010 70.0)", "oklch(61.0% 0.010 70.0)", "oklch(72.0% 0.010 70.0)", "oklch(84.0% 0.010 70.0)", "oklch(95.0% 0.010 70.0)"]
+      },
+      "primary": {
+        "role": "primary",
+        "displayName": "Lamp white",
+        "canonical": "#f1f1f1",
+        "tonalRamp": ["oklch(15.0% 0.000 0.0)", "oklch(26.0% 0.000 0.0)", "oklch(38.0% 0.000 0.0)", "oklch(49.0% 0.000 0.0)", "oklch(61.0% 0.000 0.0)", "oklch(72.0% 0.000 0.0)", "oklch(84.0% 0.000 0.0)", "oklch(95.0% 0.000 0.0)"]
+      },
+      "primary-ink": {
+        "role": "primary",
+        "displayName": "Near-black ink",
+        "canonical": "#111111",
+        "tonalRamp": ["oklch(15.0% 0.000 0.0)", "oklch(26.0% 0.000 0.0)", "oklch(38.0% 0.000 0.0)", "oklch(49.0% 0.000 0.0)", "oklch(61.0% 0.000 0.0)", "oklch(72.0% 0.000 0.0)", "oklch(84.0% 0.000 0.0)", "oklch(95.0% 0.000 0.0)"]
+      },
+      "card": {
+        "role": "neutral",
+        "displayName": "Card",
+        "canonical": "oklch(0.18 0.006 60)",
+        "tonalRamp": ["oklch(15.0% 0.006 60.0)", "oklch(26.0% 0.006 60.0)", "oklch(38.0% 0.006 60.0)", "oklch(49.0% 0.006 60.0)", "oklch(61.0% 0.006 60.0)", "oklch(72.0% 0.006 60.0)", "oklch(84.0% 0.006 60.0)", "oklch(95.0% 0.006 60.0)"]
+      },
+      "panel": {
+        "role": "neutral",
+        "displayName": "Muted panel",
+        "canonical": "#1b1b1b",
+        "tonalRamp": ["oklch(15.0% 0.000 0.0)", "oklch(26.0% 0.000 0.0)", "oklch(38.0% 0.000 0.0)", "oklch(49.0% 0.000 0.0)", "oklch(61.0% 0.000 0.0)", "oklch(72.0% 0.000 0.0)", "oklch(84.0% 0.000 0.0)", "oklch(95.0% 0.000 0.0)"]
+      },
+      "well": {
+        "role": "neutral",
+        "displayName": "Well",
+        "canonical": "#1a1a1a",
+        "tonalRamp": ["oklch(15.0% 0.000 0.0)", "oklch(26.0% 0.000 0.0)", "oklch(38.0% 0.000 0.0)", "oklch(49.0% 0.000 0.0)", "oklch(61.0% 0.000 0.0)", "oklch(72.0% 0.000 0.0)", "oklch(84.0% 0.000 0.0)", "oklch(95.0% 0.000 0.0)"]
+      },
+      "code": {
+        "role": "neutral",
+        "displayName": "Code well",
+        "canonical": "#161616",
+        "tonalRamp": ["oklch(15.0% 0.000 0.0)", "oklch(26.0% 0.000 0.0)", "oklch(38.0% 0.000 0.0)", "oklch(49.0% 0.000 0.0)", "oklch(61.0% 0.000 0.0)", "oklch(72.0% 0.000 0.0)", "oklch(84.0% 0.000 0.0)", "oklch(95.0% 0.000 0.0)"]
+      },
+      "hairline": {
+        "role": "neutral",
+        "displayName": "Hairline",
+        "canonical": "oklch(1 0 0 / 10%)",
+        "tonalRamp": ["oklch(15.0% 0.000 0.0)", "oklch(26.0% 0.000 0.0)", "oklch(38.0% 0.000 0.0)", "oklch(49.0% 0.000 0.0)", "oklch(61.0% 0.000 0.0)", "oklch(72.0% 0.000 0.0)", "oklch(84.0% 0.000 0.0)", "oklch(95.0% 0.000 0.0)"]
+      },
+      "field": {
+        "role": "neutral",
+        "displayName": "Field",
+        "canonical": "rgb(255 255 255 / 6%)",
+        "tonalRamp": ["oklch(15.0% 0.000 0.0)", "oklch(26.0% 0.000 0.0)", "oklch(38.0% 0.000 0.0)", "oklch(49.0% 0.000 0.0)", "oklch(61.0% 0.000 0.0)", "oklch(72.0% 0.000 0.0)", "oklch(84.0% 0.000 0.0)", "oklch(95.0% 0.000 0.0)"]
+      },
+      "dock": {
+        "role": "neutral",
+        "displayName": "Dock",
+        "canonical": "rgb(38 38 38 / 92%)",
+        "tonalRamp": ["oklch(15.0% 0.000 0.0)", "oklch(26.0% 0.000 0.0)", "oklch(38.0% 0.000 0.0)", "oklch(49.0% 0.000 0.0)", "oklch(61.0% 0.000 0.0)", "oklch(72.0% 0.000 0.0)", "oklch(84.0% 0.000 0.0)", "oklch(95.0% 0.000 0.0)"]
+      },
+      "muted": {
+        "role": "neutral",
+        "displayName": "Muted surface",
+        "canonical": "oklch(0.24 0.008 60)",
+        "tonalRamp": ["oklch(15.0% 0.008 60.0)", "oklch(26.0% 0.008 60.0)", "oklch(38.0% 0.008 60.0)", "oklch(49.0% 0.008 60.0)", "oklch(61.0% 0.008 60.0)", "oklch(72.0% 0.008 60.0)", "oklch(84.0% 0.008 60.0)", "oklch(95.0% 0.008 60.0)"]
+      },
+      "destructive": {
+        "role": "neutral",
+        "displayName": "Error",
+        "canonical": "oklch(0.704 0.191 22.216)",
+        "tonalRamp": ["oklch(15.0% 0.191 22.2)", "oklch(26.0% 0.191 22.2)", "oklch(38.0% 0.191 22.2)", "oklch(49.0% 0.191 22.2)", "oklch(61.0% 0.191 22.2)", "oklch(72.0% 0.191 22.2)", "oklch(84.0% 0.191 22.2)", "oklch(95.0% 0.191 22.2)"]
+      },
+      "highlight": {
+        "role": "neutral",
+        "displayName": "Selection",
+        "canonical": "rgba(147, 197, 253, 0.28)",
+        "tonalRamp": ["oklch(15.0% 0.096 251.8)", "oklch(26.0% 0.096 251.8)", "oklch(38.0% 0.096 251.8)", "oklch(49.0% 0.096 251.8)", "oklch(61.0% 0.096 251.8)", "oklch(72.0% 0.096 251.8)", "oklch(84.0% 0.096 251.8)", "oklch(95.0% 0.096 251.8)"]
+      }
+    },
+    "typographyMeta": {
+      "display": { "displayName": "Display", "purpose": "Landing headline, in Figtree and paper." },
+      "headline": { "displayName": "Headline", "purpose": "Section headings. 1.875rem below 768px, 3rem from 768px. Signed-in sections stay at 1.5rem." },
+      "title": { "displayName": "Title", "purpose": "Article title. Specimens use a slightly smaller clamp in the same face." },
+      "body": { "displayName": "Reading", "purpose": "Source Serif 4 column, max 43rem." },
+      "ui": { "displayName": "Interface", "purpose": "Figtree paragraphs and ledes." },
+      "serif-line": { "displayName": "Serif line", "purpose": "Italic Source Serif 4 under the landing headline. 2.25rem from 768px." },
+      "label": { "displayName": "Label", "purpose": "Button labels. Nav links use the same size at regular weight." },
+      "mono": { "displayName": "Mono", "purpose": "Geist Mono for tool names. Article code is 0.8125rem." }
+    },
+    "shadows": [
+      {
+        "name": "dock",
+        "value": "0 8px 32px rgb(0 0 0 / 35%)",
+        "purpose": "The signed-in tab bar."
+      }
+    ],
+    "motion": [
+      {
+        "name": "ease-standard",
+        "value": "cubic-bezier(0.24, 1, 0.4, 1)",
+        "purpose": "Button hover, press, and color."
+      },
+      {
+        "name": "duration-fast",
+        "value": "125ms",
+        "purpose": "Button transitions. 0s when reduced motion is requested."
+      },
+      {
+        "name": "ease-landing",
+        "value": "cubic-bezier(0.16, 1, 0.3, 1)",
+        "purpose": "The landing italic line and the product-shot crossfade."
+      },
+      {
+        "name": "line-in",
+        "value": "720ms",
+        "purpose": "Blur the italic line from 8px to sharp. Removed when reduced motion is requested."
+      },
+      {
+        "name": "shot-fade",
+        "value": "520ms",
+        "purpose": "Opacity crossfade between product shots. Removed when reduced motion is requested."
+      }
+    ],
+    "breakpoints": [
+      { "name": "md", "value": "768px" }
+    ]
+  },
+  "components": [
+    {
+      "name": "Primary Button",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "The one light action, at the large size used on the landing.",
+      "html": "<button class=\"ds-btn-primary\">Start reading</button>",
+      "css": ".ds-btn-primary { display: inline-flex; align-items: center; justify-content: center; height: 36px; padding: 8px 12px; border: none; border-radius: 0.625rem; background: #f1f1f1; color: #111111; font-family: Figtree, ui-sans-serif, system-ui, sans-serif; font-size: 0.875rem; font-weight: 500; line-height: 1.4286; cursor: pointer; transition: transform 125ms cubic-bezier(0.24, 1, 0.4, 1), background-color 125ms cubic-bezier(0.24, 1, 0.4, 1); } .ds-btn-primary:hover { background-image: linear-gradient(rgb(255 255 255 / 5%), rgb(255 255 255 / 5%)); } .ds-btn-primary:focus-visible { outline: 2px solid #f4f4f4; outline-offset: 3px; } .ds-btn-primary:active { transform: scale(0.98); }"
+    },
+    {
+      "name": "Secondary Button",
+      "kind": "button",
+      "refersTo": "button-secondary",
+      "description": "Hairline wash for a secondary action. Default height is 32px; the landing nav uses 28px.",
+      "html": "<button class=\"ds-btn-secondary\">Add</button>",
+      "css": ".ds-btn-secondary { display: inline-flex; align-items: center; justify-content: center; height: 32px; padding: 8px 12px; border: none; border-radius: 0.625rem; background: oklch(1 0 0 / 10%); color: #ffffff; font-family: Figtree, ui-sans-serif, system-ui, sans-serif; font-size: 0.875rem; font-weight: 500; line-height: 1.4286; cursor: pointer; transition: transform 125ms cubic-bezier(0.24, 1, 0.4, 1), background-color 125ms cubic-bezier(0.24, 1, 0.4, 1); } .ds-btn-secondary:hover { background-image: linear-gradient(rgb(255 255 255 / 5%), rgb(255 255 255 / 5%)); } .ds-btn-secondary:focus-visible { outline: 2px solid #f4f4f4; outline-offset: 3px; } .ds-btn-secondary:active { transform: scale(0.98); }"
+    },
+    {
+      "name": "Ghost Button",
+      "kind": "button",
+      "refersTo": "button-ghost",
+      "description": "Transparent partner to the primary, at the large landing size.",
+      "html": "<button class=\"ds-btn-ghost\">Sign in</button>",
+      "css": ".ds-btn-ghost { display: inline-flex; align-items: center; justify-content: center; height: 36px; padding: 8px 12px; border: none; border-radius: 0.625rem; background: transparent; color: #ffffff; font-family: Figtree, ui-sans-serif, system-ui, sans-serif; font-size: 0.875rem; font-weight: 500; line-height: 1.4286; cursor: pointer; transition: transform 125ms cubic-bezier(0.24, 1, 0.4, 1), background-color 125ms cubic-bezier(0.24, 1, 0.4, 1); } .ds-btn-ghost:hover { background: rgb(255 255 255 / 5%); } .ds-btn-ghost:focus-visible { outline: 2px solid #f4f4f4; outline-offset: 3px; } .ds-btn-ghost:active { transform: scale(0.98); }"
+    },
+    {
+      "name": "URL Field",
+      "kind": "input",
+      "refersTo": "input-url",
+      "description": "Pill field for pasting an article URL.",
+      "html": "<input class=\"ds-input-url\" type=\"url\" placeholder=\"Paste a URL to save\" aria-label=\"Article URL\" />",
+      "css": ".ds-input-url { display: block; width: 100%; height: 44px; padding: 0 16px; border-radius: 999px; border: 1px solid oklch(1 0 0 / 10%); background: rgb(255 255 255 / 6%); color: #ffffff; caret-color: #f4f4f4; font-family: Figtree, ui-sans-serif, system-ui, sans-serif; font-size: 15px; } .ds-input-url::placeholder { color: oklch(0.68 0.01 70); } .ds-input-url:focus-visible { outline: 2px solid #f4f4f4; outline-offset: 3px; }"
+    },
+    {
+      "name": "Muted Card",
+      "kind": "card",
+      "refersTo": "card-muted",
+      "description": "Borderless muted panel for a quiet group of text.",
+      "html": "<article class=\"ds-card-muted\"><h3>Sources</h3><p>news.ycombinator.com</p></article>",
+      "css": ".ds-card-muted { background: #1b1b1b; color: #f4f4f4; border-radius: 0.75rem; padding: 20px; } .ds-card-muted h3 { margin: 0 0 12px; font-family: Figtree, ui-sans-serif, system-ui, sans-serif; font-size: 1.25rem; font-weight: 600; letter-spacing: -0.025em; } .ds-card-muted p { margin: 0; font-family: Figtree, ui-sans-serif, system-ui, sans-serif; font-size: 1rem; line-height: 1.625; }"
+    },
+    {
+      "name": "Hairline Frame",
+      "kind": "card",
+      "refersTo": "frame",
+      "description": "Rounded frame for a product shot or a code sample.",
+      "html": "<div class=\"ds-frame\"><p class=\"ds-frame-mono\">save_text_article</p></div>",
+      "css": ".ds-frame { background: oklch(0.18 0.006 60); color: #f4f4f4; border: 1px solid oklch(1 0 0 / 10%); border-radius: 0.875rem; padding: 32px 24px; } .ds-frame-mono { margin: 0; font-family: \"Geist Mono\", ui-monospace, monospace; font-size: 0.875rem; line-height: 1.75; }"
+    },
+    {
+      "name": "Landing Nav",
+      "kind": "nav",
+      "refersTo": "nav",
+      "description": "Sticky wordmark bar with a muted link and a small secondary action.",
+      "html": "<header class=\"ds-nav\"><a class=\"ds-nav-brand\" href=\"#content\">Queue</a><a class=\"ds-nav-link\" href=\"#showcase\">Showcase</a><a class=\"ds-nav-action\" href=\"#start\">Get started</a></header>",
+      "css": ".ds-nav { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 12px 0; background: #0c0c0c; border-bottom: 1px solid oklch(1 0 0 / 10%); font-family: Figtree, ui-sans-serif, system-ui, sans-serif; } .ds-nav-brand { color: #f4f4f4; font-size: 1.125rem; font-weight: 600; letter-spacing: -0.025em; text-decoration: none; } .ds-nav-link { color: oklch(0.68 0.01 70); font-size: 0.875rem; text-decoration: none; } .ds-nav-link:hover { color: #f4f4f4; } .ds-nav-brand:focus-visible, .ds-nav-link:focus-visible, .ds-nav-action:focus-visible { outline: 2px solid #f4f4f4; outline-offset: 3px; } .ds-nav-action { display: inline-flex; align-items: center; justify-content: center; height: 28px; padding: 8px 12px; border-radius: 0.625rem; background: oklch(1 0 0 / 10%); color: #ffffff; font-size: 0.875rem; font-weight: 500; text-decoration: none; } .ds-nav-action:hover { background-image: linear-gradient(rgb(255 255 255 / 5%), rgb(255 255 255 / 5%)); }"
+    },
+    {
+      "name": "Text Tab",
+      "kind": "chip",
+      "refersTo": "tab",
+      "description": "Word tab with a bottom rule. The selected tab is page white.",
+      "html": "<div class=\"ds-tabs\" role=\"tablist\"><button class=\"ds-tab\" type=\"button\" role=\"tab\" aria-selected=\"true\">Reader</button><button class=\"ds-tab\" type=\"button\" role=\"tab\">Search</button></div>",
+      "css": ".ds-tabs { display: flex; gap: 16px; align-items: flex-end; } .ds-tab { background: none; border: none; border-bottom: 1px solid transparent; padding: 0 0 4px; color: oklch(0.68 0.01 70); font-family: Figtree, ui-sans-serif, system-ui, sans-serif; font-size: 0.875rem; font-weight: 400; cursor: pointer; } .ds-tab[aria-selected=\"true\"] { color: #f4f4f4; border-bottom-color: #f4f4f4; font-weight: 500; } .ds-tab:hover { color: #f4f4f4; } .ds-tab:focus-visible { outline: 2px solid #f4f4f4; outline-offset: 3px; }"
+    },
+    {
+      "name": "Reading Column",
+      "kind": "custom",
+      "refersTo": "reading",
+      "description": "Article title, meta, and serif body inside the 43rem measure.",
+      "html": "<article class=\"ds-reading\"><h1>A room with one typeface</h1><p class=\"ds-reading-meta\">Notes · Nov 12 · 4 min read</p><p>A page can hold only so much before the piece itself leaves. What remains is a column and a typeface with some patience.</p></article>",
+      "css": ".ds-reading { max-width: 43rem; } .ds-reading h1 { margin: 0; font-family: Figtree, ui-sans-serif, system-ui, sans-serif; font-size: clamp(2rem, 4.4vw, 2.85rem); font-weight: 600; letter-spacing: -0.03em; line-height: 1.1; color: #f5f3ee; } .ds-reading-meta { margin: 1rem 0 0; font-family: Figtree, ui-sans-serif, system-ui, sans-serif; font-size: 0.9375rem; line-height: 1.5; color: #9a9891; } .ds-reading p:not(.ds-reading-meta) { margin: 1.2em 0 0; font-family: \"Source Serif 4\", Georgia, \"Times New Roman\", serif; font-size: clamp(1.125rem, 1.06rem + 0.25vw, 1.25rem); font-weight: 400; line-height: 1.68; letter-spacing: 0; color: #e7e5e0; }"
+    },
+    {
+      "name": "Serif Line",
+      "kind": "custom",
+      "refersTo": "serif-line",
+      "description": "Italic reading face under the landing headline.",
+      "html": "<p class=\"ds-serif-line\">that finds what matters.</p>",
+      "css": ".ds-serif-line { margin: 0; font-family: \"Source Serif 4\", Georgia, \"Times New Roman\", serif; font-style: italic; font-weight: 450; font-size: 1.5rem; letter-spacing: -0.02em; line-height: 1.25; color: #e7e5e0; }"
+    }
+  ],
+  "narrative": {
+    "northStar": "The Matter-dark reading room",
+    "overview": "Queue is a dark reading room. The canvas is the near-black already used by the article view, the type is the pair the reader already loads, and the action that moves someone forward is a single light button. The signed-out page stays in that room: Figtree for the interface, Source Serif 4 wherever text is being read, and Geist Mono only for code and tool names.\n\nThe room is flat and quiet. Regions separate by a hairline or by a small step in surface tone. Reading sits in a narrow column. The app frame and the landing column are wider, and both change padding at the same 768px step. Chrome is a sticky bar. In the signed-in app, a dock lifts off the bottom; that is the shadow.\n\nThe shipped interface is dark. There is no chromatic brand color. Selected text may carry a pale blue wash, and that wash stays on the selection.",
+    "keyCharacteristics": [
+      "Near-black canvas with warm off-white ink",
+      "Figtree for interface and titles, Source Serif 4 for reading",
+      "Hairline borders and muted surfaces",
+      "One light primary action",
+      "Flat surfaces, with one lifted dock in the signed-in app"
+    ],
+    "rules": [
+      {
+        "name": "The One Light Rule",
+        "body": "The filled action is lamp white. A group gets one of them. The alternatives are a ghost button or a hairline wash.",
+        "section": "colors"
+      },
+      {
+        "name": "The Hairline Rule",
+        "body": "Edges are the 10% white border or a step from canvas to card or panel.",
+        "section": "colors"
+      },
+      {
+        "name": "The Selection Rule",
+        "body": "The pale blue wash is the selection color. It is reserved for selected text.",
+        "section": "colors"
+      },
+      {
+        "name": "The Two Voices Rule",
+        "body": "Figtree is the interface, the title, and the display. Source Serif 4 is anything being read, including the italic line. Geist Mono is code and tool names.",
+        "section": "typography"
+      },
+      {
+        "name": "The Warm Ink Rule",
+        "body": "Titles use paper. Reading and the italic line use reading gray. Ledes use lede. Interface text uses page white.",
+        "section": "typography"
+      },
+      {
+        "name": "The Column Rule",
+        "body": "Reading stays within 43rem. The landing page may use 72rem. The app frame may run wider than either, with the inset above.",
+        "section": "layout"
+      },
+      {
+        "name": "The 768 Rule",
+        "body": "The shared breakpoint is 768px. Padding, the landing nav, headline size, and the dock all step there.",
+        "section": "layout"
+      },
+      {
+        "name": "The Flat Room Rule",
+        "body": "Cards, frames, and buttons stay flat. The dock is the lifted surface. The top wash stays a gradient at 8% white.",
+        "section": "elevation"
+      },
+      {
+        "name": "The Ten Pixel Rule",
+        "body": "Standard controls use 0.625rem. Frames use 0.875rem. Pills are reserved for the dock, the round add control, and the URL composer.",
+        "section": "shapes"
+      }
+    ],
+    "dos": [
+      "Do keep the page on reader black, titles on paper, and reading text on reading gray.",
+      "Do use one lamp-white primary in a group, with a ghost or a hairline secondary beside it.",
+      "Do separate regions with the hairline or a surface step.",
+      "Do keep focus as a 2px page-white outline, 3px outside the control.",
+      "Do drop the landing blur and the shot crossfade when reduced motion is requested."
+    ],
+    "donts": [
+      "Don't paint the page from the unused light palette. The shipped app is dark.",
+      "Don't use the selection wash for a button, a link, or a background.",
+      "Don't set reading text in Figtree, or interface text in Source Serif 4. The italic line is the reading face at a larger size.",
+      "Don't shadow cards, frames, or buttons. The dock is the lifted surface."
+    ]
+  }
+}

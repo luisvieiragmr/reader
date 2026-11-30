@@ -1,92 +1,545 @@
 "use client";
 
-import { useQuery } from "convex/react";
-import { api } from "../../convex/_generated/api";
-import type { Id } from "../../convex/_generated/dataModel";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type RefObject,
+} from "react";
+import { ArrowUpRight, Bookmark, PanelRight, Sparkles } from "lucide-react";
+import { Text } from "@astryxdesign/core/Text";
 import { ArticleMarkdown } from "@/components/article-markdown";
-import { AppChrome } from "@/components/app-chrome";
-import { Skeleton } from "@/components/ui/skeleton";
+import {
+  AppChrome,
+  ReaderBackButton,
+  type ReaderMobileAction,
+} from "@/components/app-chrome";
+import {
+  ChromeIconButton,
+  ChromePill,
+} from "@/components/chrome/primitives";
+import {
+  AppearanceControls,
+  ReaderSidePanel,
+} from "@/components/chrome/reader-side-panel";
+import type { ArticleDetail } from "@/lib/reader-api";
+import {
+  cleanDisplayText,
+  formatReadTime,
+  formatShortDateUtc,
+} from "../../shared/text-clean";
 
-function formatDate(value?: number): string | null {
-  if (!value) {
-    return null;
-  }
-  return new Intl.DateTimeFormat("en-US", {
-    month: "long",
-    day: "numeric",
-    year: "numeric",
-  }).format(new Date(value));
-}
+const PROGRESS_MARKS = [25, 50, 80] as const;
+const FLUSH_INTERVAL_MS = 15_000;
 
-function formatMeta(wordCount: number, publishedAt?: number): string {
+function formatMetaParts(article: ArticleDetail): string[] {
   const parts: string[] = [];
-  const date = formatDate(publishedAt);
+  const seen = new Set<string>();
+  for (const raw of [article.source, article.author]) {
+    const cleaned = raw ? cleanDisplayText(raw) : "";
+    const key = cleaned.toLowerCase();
+    if (cleaned && !seen.has(key)) {
+      seen.add(key);
+      parts.push(cleaned);
+    }
+  }
+  const date = formatShortDateUtc(article.publishedAt);
   if (date) {
     parts.push(date);
   }
-  if (wordCount > 0) {
-    parts.push(`${wordCount.toLocaleString()} words`);
+  const readTime = formatReadTime(article.wordCount);
+  if (readTime) {
+    parts.push(readTime);
   }
-  return parts.join("   ");
+  return parts;
 }
 
-function ReaderBody({ id }: { id: Id<"articles"> }) {
-  const article = useQuery(api.articles.get, { id });
+type ReadingSignal = {
+  articleId: string;
+  opened: boolean;
+  dwellMs: number;
+  maxProgress: number;
+};
 
-  if (article === undefined) {
-    return (
-      <div className="article-measure w-full px-5 pb-28 pt-8 sm:px-0 md:pb-36">
-        <Skeleton className="mb-3 h-4 w-40 bg-white/8" />
-        <Skeleton className="mb-4 h-12 w-full bg-white/8" />
-        <Skeleton className="h-32 w-full bg-white/8" />
-      </div>
-    );
+type ReadingSession = {
+  articleId: string;
+  holders: number;
+  cancelDispose: number | null;
+  unsentDwell: number;
+  maxProgress: number;
+  sentProgress: number;
+  opened: boolean;
+  flushing: boolean;
+  again: boolean;
+  visible: boolean;
+  onScreen: boolean;
+  counting: boolean;
+  lastMark: number;
+  send: (signal: ReadingSignal) => Promise<null>;
+};
+
+const sessions = new Map<string, ReadingSession>();
+
+function measureArticleProgress(body: HTMLElement): number {
+  const rect = body.getBoundingClientRect();
+  const viewport = window.innerHeight;
+  if (rect.height <= 0 || viewport <= 0) {
+    return 0;
+  }
+  if (rect.bottom <= 0 || rect.top >= viewport) {
+    return 0;
+  }
+  const seen = Math.min(rect.height, Math.max(0, viewport - rect.top));
+  const ratio = seen / rect.height;
+  if (ratio >= 0.995) {
+    return 100;
+  }
+  return Math.min(100, Math.floor(ratio * 100));
+}
+
+function accrue(session: ReadingSession, now: number) {
+  if (session.counting) {
+    session.unsentDwell += now - session.lastMark;
+  }
+  session.lastMark = now;
+}
+
+function flush(session: ReadingSession) {
+  if (session.flushing) {
+    session.again = true;
+    return;
+  }
+  accrue(session, performance.now());
+  const dwellMs = Math.max(0, Math.round(session.unsentDwell));
+  const maxProgress = session.maxProgress;
+  const opened = session.opened;
+  if (!opened && dwellMs === 0 && maxProgress <= session.sentProgress) {
+    return;
   }
 
-  if (article === null) {
-    return (
-      <div className="article-measure w-full px-5 pb-28 pt-16 text-center md:pb-36">
-        <h1 className="article-title mb-3">Article not found</h1>
-        <p className="article-meta">It may have been removed from your queue.</p>
-      </div>
-    );
+  session.flushing = true;
+  session.unsentDwell = Math.max(0, session.unsentDwell - dwellMs);
+  session.opened = false;
+  void session
+    .send({
+      articleId: session.articleId,
+      opened,
+      dwellMs,
+      maxProgress,
+    })
+    .then(() => {
+      session.sentProgress = Math.max(session.sentProgress, maxProgress);
+    })
+    .catch(() => {
+      session.unsentDwell += dwellMs;
+      if (opened) {
+        session.opened = true;
+      }
+    })
+    .finally(() => {
+      session.flushing = false;
+      if (session.again) {
+        session.again = false;
+        flush(session);
+      }
+    });
+}
+
+function acquireSession(
+  articleId: string,
+  send: ReadingSession["send"],
+) {
+  let session = sessions.get(articleId);
+  if (!session) {
+    session = {
+      articleId,
+      holders: 0,
+      cancelDispose: null,
+      unsentDwell: 0,
+      maxProgress: 0,
+      sentProgress: -1,
+      opened: true,
+      flushing: false,
+      again: false,
+      visible: false,
+      onScreen: false,
+      counting: false,
+      lastMark: 0,
+      send,
+    };
+    sessions.set(articleId, session);
+  }
+  session.send = send;
+  if (session.cancelDispose !== null) {
+    window.clearTimeout(session.cancelDispose);
+    session.cancelDispose = null;
+  }
+  session.holders += 1;
+  return session;
+}
+
+function releaseSession(session: ReadingSession) {
+  session.holders -= 1;
+  if (session.holders > 0) {
+    return;
+  }
+  session.cancelDispose = window.setTimeout(() => {
+    session.cancelDispose = null;
+    if (session.holders > 0) {
+      return;
+    }
+    flush(session);
+    sessions.delete(session.articleId);
+  }, 0);
+}
+
+function scrollTargets(element: HTMLElement): EventTarget[] {
+  const targets: EventTarget[] = [window];
+  let parent = element.parentElement;
+  while (parent) {
+    const overflow = getComputedStyle(parent).overflowY;
+    if (overflow === "auto" || overflow === "scroll") {
+      targets.push(parent);
+    }
+    parent = parent.parentElement;
+  }
+  return targets;
+}
+
+function watchReading(session: ReadingSession, body: HTMLElement) {
+  let frame = 0;
+
+  const noteProgress = () => {
+    const next = measureArticleProgress(body);
+    const previous = session.maxProgress;
+    if (next <= previous) {
+      return;
+    }
+    session.maxProgress = next;
+    if (PROGRESS_MARKS.some((mark) => previous < mark && next >= mark)) {
+      flush(session);
+    }
+  };
+
+  const onScroll = () => {
+    if (frame) {
+      return;
+    }
+    frame = requestAnimationFrame(() => {
+      frame = 0;
+      noteProgress();
+    });
+  };
+
+  const onVisibility = () => {
+    accrue(session, performance.now());
+    session.visible = document.visibilityState === "visible";
+    session.counting = session.visible && session.onScreen;
+    if (!session.visible) {
+      flush(session);
+    }
+  };
+
+  const onHide = () => {
+    accrue(session, performance.now());
+    session.visible = false;
+    session.counting = false;
+    flush(session);
+  };
+
+  const observer = new IntersectionObserver(([entry]) => {
+    accrue(session, performance.now());
+    session.onScreen = entry.isIntersecting;
+    session.counting = session.visible && session.onScreen;
+    noteProgress();
+    if (session.onScreen && session.visible) {
+      flush(session);
+    }
+  });
+
+  const rect = body.getBoundingClientRect();
+  session.visible = document.visibilityState === "visible";
+  session.onScreen =
+    rect.height > 0 && rect.bottom > 0 && rect.top < window.innerHeight;
+  session.lastMark = performance.now();
+  session.counting = session.visible && session.onScreen;
+  observer.observe(body);
+
+  const targets = scrollTargets(body);
+  for (const target of targets) {
+    target.addEventListener("scroll", onScroll, { passive: true });
+  }
+  window.addEventListener("resize", onScroll);
+  document.addEventListener("visibilitychange", onVisibility);
+  window.addEventListener("pagehide", onHide);
+  const interval = window.setInterval(() => {
+    if (document.visibilityState !== "visible" || !session.onScreen) {
+      return;
+    }
+    noteProgress();
+    flush(session);
+  }, FLUSH_INTERVAL_MS);
+
+  noteProgress();
+  if (session.counting) {
+    flush(session);
   }
 
-  const byline = [article.author, article.source].filter(Boolean).join(" · ");
+  return () => {
+    observer.disconnect();
+    for (const target of targets) {
+      target.removeEventListener("scroll", onScroll);
+    }
+    window.removeEventListener("resize", onScroll);
+    document.removeEventListener("visibilitychange", onVisibility);
+    window.removeEventListener("pagehide", onHide);
+    window.clearInterval(interval);
+    if (frame) {
+      cancelAnimationFrame(frame);
+    }
+    accrue(session, performance.now());
+    session.counting = false;
+    session.onScreen = false;
+  };
+}
+
+function useReadingObserver(
+  articleId: string,
+  bodyRef: RefObject<HTMLElement | null>,
+  onProgress?: (value: number) => void,
+) {
+  useEffect(() => {
+    const body = bodyRef.current;
+    if (!body) {
+      return;
+    }
+    const session = acquireSession(articleId, async (signal) => {
+      const response = await fetch("/api/engagement", {
+        method: "POST",
+        cache: "no-store",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(signal),
+      });
+      if (!response.ok) {
+        throw new Error("Could not record engagement.");
+      }
+      return null;
+    });
+    const detach = watchReading(session, body);
+    const report = () => {
+      onProgress?.(measureArticleProgress(body));
+    };
+    report();
+    const targets = scrollTargets(body);
+    for (const target of targets) {
+      target.addEventListener("scroll", report, { passive: true });
+    }
+    window.addEventListener("resize", report);
+    return () => {
+      detach();
+      releaseSession(session);
+      for (const target of targets) {
+        target.removeEventListener("scroll", report);
+      }
+      window.removeEventListener("resize", report);
+    };
+  }, [articleId, bodyRef, onProgress]);
+}
+
+function ReaderArticle({
+  article,
+  onProgress,
+}: {
+  article: ArticleDetail;
+  onProgress?: (value: number) => void;
+}) {
+  const bodyRef = useRef<HTMLElement>(null);
+  useReadingObserver(article._id, bodyRef, onProgress);
+  const metaParts = formatMetaParts(article);
+  const showOriginal = !article.url.startsWith("urn:reader:");
 
   return (
-    <div className="article-measure w-full px-5 pb-28 pt-8 sm:px-0 md:pb-36 md:pt-10">
-      {byline ? <p className="article-kicker mb-3">{byline}</p> : null}
-      <h1 className="article-title">{article.title}</h1>
-      <p className="article-meta mt-4">
-        {formatMeta(article.wordCount, article.publishedAt)}
-        {!article.url.startsWith("urn:reader:text:") && (
-          <>
-            {article.wordCount > 0 || article.publishedAt ? "   " : null}
-            <a
-              href={article.url}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="text-white/45 hover:text-white/70"
-            >
-              Original
-            </a>
-          </>
-        )}
-      </p>
+    <div className="article-measure w-full px-4 pb-28 pt-6 sm:px-6 md:pb-32 md:pt-8">
+      <h1 className="article-title">{cleanDisplayText(article.title)}</h1>
+      {(metaParts.length > 0 || showOriginal) && (
+        <p className="article-meta mt-3 flex flex-wrap items-center gap-x-2 gap-y-1">
+          {metaParts.map((part, index) => (
+            <span key={`${part}-${index}`} className="inline-flex items-center gap-2">
+              {index > 0 ? <span aria-hidden="true">·</span> : null}
+              <span>{part}</span>
+            </span>
+          ))}
+          {showOriginal ? (
+            <span className="inline-flex items-center gap-2">
+              {metaParts.length > 0 ? <span aria-hidden="true">·</span> : null}
+              <a
+                href={article.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="queue-focus inline-flex items-center gap-0.5 rounded-sm underline decoration-current/30 underline-offset-[0.2em] transition-colors hover:text-primary hover:decoration-current/70"
+              >
+                <span>Original</span>
+                <ArrowUpRight className="size-3.5 shrink-0" aria-hidden="true" />
+                <span className="sr-only"> (opens in a new tab)</span>
+              </a>
+            </span>
+          ) : null}
+        </p>
+      )}
 
-      <article className="article-body mt-8">
+      <article ref={bodyRef} className="article-body mt-7">
         <ArticleMarkdown body={article.bodyHtml} />
       </article>
     </div>
   );
 }
 
-export function ReaderView({ id }: { id: Id<"articles"> }) {
+export function ReaderView({
+  article,
+  loadError = null,
+}: {
+  article: ArticleDetail | null;
+  loadError?: string | null;
+}) {
+  const [progress, setProgress] = useState(0);
+  const [bookmarked, setBookmarked] = useState(true);
+  const [panelOpen, setPanelOpen] = useState(false);
+  const [panelTab, setPanelTab] = useState("appearance");
+  const onProgress = useCallback((value: number) => {
+    setProgress(value);
+  }, []);
+
+  const openPanel = useCallback((tab: string) => {
+    setPanelTab(tab);
+    setPanelOpen(true);
+  }, []);
+
+  const panelTabs = useMemo(
+    () => [
+      {
+        id: "appearance",
+        label: "Appearance",
+        content: <AppearanceControls />,
+      },
+      {
+        id: "coreader",
+        label: "Co-Reader",
+        content: (
+          <Text color="secondary" className="text-sm leading-relaxed">
+            Co-Reader will live here. Ask about this article without leaving the
+            page.
+          </Text>
+        ),
+      },
+    ],
+    [],
+  );
+
+  const mobileActions = useMemo<ReaderMobileAction[]>(
+    () => [
+      {
+        id: "bookmark",
+        label: "Bookmark",
+        meta: bookmarked ? "Saved" : "Save",
+        icon: (
+          <Bookmark
+            className="size-3.5"
+            strokeWidth={1.8}
+            fill={bookmarked ? "currentColor" : "none"}
+          />
+        ),
+        onSelect: () => setBookmarked((value) => !value),
+      },
+      {
+        id: "appearance",
+        label: "Appearance",
+        meta: "Aa",
+        icon: <PanelRight className="size-3.5" strokeWidth={1.8} />,
+        onSelect: () => openPanel("appearance"),
+      },
+      {
+        id: "coreader",
+        label: "Co-Reader",
+        meta: "Ask",
+        icon: <Sparkles className="size-3.5" strokeWidth={1.8} />,
+        onSelect: () => openPanel("coreader"),
+      },
+    ],
+    [bookmarked, openPanel],
+  );
+
   return (
-    <AppChrome>
-      <div className="article-shell flex flex-1 flex-col">
-        <ReaderBody id={id} />
+    <AppChrome
+      progress={article ? progress : undefined}
+      leftExtras={<ReaderBackButton />}
+      rightExtras={
+        <ChromePill>
+          <ChromeIconButton
+            aria-label="Bookmark article"
+            aria-pressed={bookmarked}
+            active={bookmarked}
+            onClick={() => setBookmarked((value) => !value)}
+          >
+            <Bookmark
+              className="size-3.5"
+              strokeWidth={1.8}
+              fill={bookmarked ? "currentColor" : "none"}
+            />
+          </ChromeIconButton>
+          <ChromeIconButton
+            aria-label="Ask Co-Reader"
+            aria-pressed={panelOpen && panelTab === "coreader"}
+            active={panelOpen && panelTab === "coreader"}
+            onClick={() =>
+              panelOpen && panelTab === "coreader"
+                ? setPanelOpen(false)
+                : openPanel("coreader")
+            }
+          >
+            <Sparkles className="size-3.5" strokeWidth={1.8} />
+          </ChromeIconButton>
+          <ChromeIconButton
+            aria-label="Toggle reading sidebar"
+            aria-expanded={panelOpen && panelTab === "appearance"}
+            active={panelOpen && panelTab === "appearance"}
+            onClick={() =>
+              panelOpen && panelTab === "appearance"
+                ? setPanelOpen(false)
+                : openPanel("appearance")
+            }
+          >
+            <PanelRight className="size-3.5" strokeWidth={1.8} />
+          </ChromeIconButton>
+        </ChromePill>
+      }
+      mobileActions={mobileActions}
+    >
+      <div className="article-shell relative flex flex-1 flex-col">
+        {loadError ? (
+          <div className="article-measure w-full px-4 pb-28 pt-16 text-center sm:px-6 md:pb-32">
+            <h1 className="article-title mb-3">Could not open this article</h1>
+            <p className="article-meta" role="alert">
+              {loadError}
+            </p>
+          </div>
+        ) : article ? (
+          <ReaderArticle article={article} onProgress={onProgress} />
+        ) : (
+          <div className="article-measure w-full px-4 pb-28 pt-16 text-center sm:px-6 md:pb-32">
+            <h1 className="article-title mb-3">Article not found</h1>
+            <p className="article-meta">It may have been removed from your queue.</p>
+          </div>
+        )}
+
+        <ReaderSidePanel
+          isOpen={panelOpen}
+          onClose={() => setPanelOpen(false)}
+          tabs={panelTabs}
+          activeTab={panelTab}
+          onTabChange={setPanelTab}
+        />
       </div>
     </AppChrome>
   );

@@ -15,24 +15,20 @@ export default defineSchema({
     bodyHtml: v.string(),
     wordCount: v.number(),
     // Missing means a saved article from before finds were extracted.
-    origin: v.optional(v.union(v.literal("saved"), v.literal("found"))),
+    origin: v.optional(
+      v.union(v.literal("saved"), v.literal("found"), v.literal("brief")),
+    ),
   })
     .index("by_user", ["userId"])
-    .index("by_user_and_url", ["userId", "url"]),
+    .index("by_user_and_url", ["userId", "url"])
+    .index("by_user_and_origin", ["userId", "origin"]),
 
   preferences: defineTable({
     userId: v.string(),
     topics: v.array(v.string()),
-    cadence: v.union(
-      v.literal("daily"),
-      v.literal("every_3_days"),
-      v.literal("weekly"),
-    ),
     enabled: v.boolean(),
     nextRunAt: v.union(v.number(), v.null()),
-  })
-    .index("by_user", ["userId"])
-    .index("by_enabled_and_nextRunAt", ["enabled", "nextRunAt"]),
+  }).index("by_user", ["userId"]),
 
   sources: defineTable({
     userId: v.string(),
@@ -62,4 +58,67 @@ export default defineSchema({
     .index("by_user", ["userId"])
     .index("by_user_and_url", ["userId", "url"])
     .index("by_user_and_status", ["userId", "status"]),
+
+  // One agent thread per signed-in user.
+  readerThreads: defineTable({
+    userId: v.string(),
+    threadId: v.string(),
+  }).index("by_user", ["userId"]),
+
+  // One row per user and article, updated in place from the reader.
+  engagement: defineTable({
+    userId: v.string(),
+    articleId: v.id("articles"),
+    firstOpenedAt: v.number(),
+    lastOpenedAt: v.number(),
+    openCount: v.number(),
+    dwellMs: v.number(),
+    maxProgress: v.number(),
+    updatedAt: v.number(),
+  }).index("by_user_and_article", ["userId", "articleId"]),
+
+  // Saves and reading per research window. Claiming a brief starts a new window.
+  signals: defineTable({
+    userId: v.string(),
+    windowStart: v.number(),
+    articleId: v.id("articles"),
+    saved: v.boolean(),
+    opens: v.number(),
+    dwellMs: v.number(),
+    maxProgress: v.number(),
+    updatedAt: v.number(),
+  }).index("by_user_and_windowStart_and_article", [
+    "userId",
+    "windowStart",
+    "articleId",
+  ]),
+
+  // One row per person. researchFrom only advances when a brief is written.
+  activity: defineTable({
+    userId: v.string(),
+    windowStart: v.number(),
+    researchFrom: v.number(),
+    researchDueAt: v.number(),
+    // Time of the claim whose run has not finished yet.
+    claimedAt: v.union(v.number(), v.null()),
+    idle: v.boolean(),
+    attempts: v.number(),
+  })
+    .index("by_user", ["userId"])
+    .index("by_idle_and_researchDueAt", ["idle", "researchDueAt"]),
+
+  researchRuns: defineTable({
+    userId: v.string(),
+    from: v.number(),
+    to: v.number(),
+    status: v.union(
+      v.literal("done"),
+      v.literal("skipped"),
+      v.literal("failed"),
+    ),
+    subject: v.optional(v.string()),
+    supportIds: v.optional(v.array(v.id("articles"))),
+    articleId: v.optional(v.id("articles")),
+    error: v.optional(v.string()),
+  }).index("by_user_and_to", ["userId", "to"]),
 });

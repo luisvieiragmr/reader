@@ -2,9 +2,9 @@
 
 import { useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
+import { saveArticleUrl } from "@/app/actions";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { saveArticleAction } from "@/app/actions";
 
 export function AddUrlForm({
   onCancel,
@@ -20,15 +20,22 @@ export function AddUrlForm({
     event.preventDefault();
     setError(null);
     setPending(true);
-    const result = await saveArticleAction(url);
-    setPending(false);
-    if ("error" in result) {
-      setError(result.error);
-      return;
+    try {
+      const result = await saveArticleUrl(url);
+      if ("error" in result) {
+        setError(result.error);
+        return;
+      }
+      setUrl("");
+      onCancel?.();
+      router.push(`/read/${result.id}`);
+    } catch (caught) {
+      setError(
+        caught instanceof Error ? caught.message : "Could not save that article.",
+      );
+    } finally {
+      setPending(false);
     }
-    setUrl("");
-    onCancel?.();
-    router.push(`/read/${result.id}`);
   }
 
   return (
@@ -44,7 +51,7 @@ export function AddUrlForm({
           value={url}
           onChange={(event) => setUrl(event.target.value)}
           required
-          className="h-11 rounded-full border-white/10 bg-white/6 px-4 text-[15px] text-white placeholder:text-white/35 md:h-12 md:text-base"
+          className="h-11 rounded-full border-border bg-popover px-4 text-[15px] text-foreground shadow-sm md:h-12 md:text-base"
         />
         <div className="flex gap-2">
           <Button
@@ -59,7 +66,7 @@ export function AddUrlForm({
               type="button"
               variant="ghost"
               onClick={onCancel}
-              className="h-11 rounded-full px-4 text-white/70 hover:bg-white/8 hover:text-white md:h-12"
+              className="h-11 rounded-full px-4 text-muted-foreground hover:bg-muted hover:text-foreground md:h-12"
             >
               Cancel
             </Button>
@@ -67,7 +74,7 @@ export function AddUrlForm({
         </div>
       </div>
       {error ? (
-        <p className="text-sm text-red-300" role="alert">
+        <p className="text-sm text-destructive" role="alert">
           {error}
         </p>
       ) : null}

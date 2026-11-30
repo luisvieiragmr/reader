@@ -3,6 +3,6 @@ import { internal } from "./_generated/api";
 
 const crons = cronJobs();
 
-crons.interval("collect finds", { hours: 4 }, internal.collect.run, {});
+crons.interval("research briefs", { hours: 1 }, internal.research.claimDue, {});
 
 export default crons;

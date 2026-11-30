@@ -1,22 +1,24 @@
 "use client";
 
 import { useState, type FormEvent, type KeyboardEvent } from "react";
-import { useMutation, useQuery } from "convex/react";
-import { ConvexError } from "convex/values";
-import { X } from "lucide-react";
-import { api } from "../../convex/_generated/api";
+import { Button } from "@astryxdesign/core/Button";
+import { Heading } from "@astryxdesign/core/Heading";
+import { HStack, StackItem, VStack } from "@astryxdesign/core/Stack";
+import { StatusDot } from "@astryxdesign/core/StatusDot";
+import { Switch } from "@astryxdesign/core/Switch";
+import { Text } from "@astryxdesign/core/Text";
+import { TextInput } from "@astryxdesign/core/TextInput";
+import { Token } from "@astryxdesign/core/Token";
+import { useRouter } from "next/navigation";
+import { savePreferencesAction } from "@/app/actions";
 import { AppChrome } from "@/components/app-chrome";
-import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { Skeleton } from "@/components/ui/skeleton";
+import { PageFrame } from "@/components/chrome/primitives";
+import type { Preferences } from "@/lib/reader-api";
 import {
-  CADENCES,
   MAX_SOURCES,
   MAX_TOPICS,
-  cadenceLabel,
   normalizeSourceUrl,
   normalizeTopics,
-  type Cadence,
   type SourceLink,
 } from "../../shared/settings";
 
@@ -25,17 +27,12 @@ type Draft = {
   topicDraft: string;
   sources: SourceLink[];
   urlDraft: string;
-  cadence: Cadence;
   enabled: boolean;
 };
-
-const fieldClass =
-  "h-11 rounded-full border-white/10 bg-white/6 px-4 text-[15px] text-white placeholder:text-white/35 md:h-12 md:text-base";
 
 function draftFromServer(settings: {
   topics: string[];
   sources: SourceLink[];
-  cadence: Cadence;
   enabled: boolean;
 }): Draft {
   return {
@@ -43,9 +40,34 @@ function draftFromServer(settings: {
     topicDraft: "",
     sources: settings.sources,
     urlDraft: "",
-    cadence: settings.cadence,
     enabled: settings.enabled,
   };
+}
+
+function sameDraft(a: Draft, b: Draft): boolean {
+  if (a.enabled !== b.enabled) {
+    return false;
+  }
+  if (a.topicDraft.trim() !== "" || a.urlDraft.trim() !== "") {
+    return false;
+  }
+  if (a.topics.length !== b.topics.length) {
+    return false;
+  }
+  for (let i = 0; i < a.topics.length; i += 1) {
+    if (a.topics[i] !== b.topics[i]) {
+      return false;
+    }
+  }
+  if (a.sources.length !== b.sources.length) {
+    return false;
+  }
+  for (let i = 0; i < a.sources.length; i += 1) {
+    if (a.sources[i].url !== b.sources[i].url) {
+      return false;
+    }
+  }
+  return true;
 }
 
 function addTopics(draft: Draft, raw: string): { draft: Draft; error: string | null } {
@@ -68,7 +90,7 @@ function addLink(draft: Draft, raw: string): { draft: Draft; error: string | nul
     return { draft: { ...draft, urlDraft: "" }, error: null };
   }
   if (draft.sources.length >= MAX_SOURCES) {
-    return { draft, error: `Add at most ${MAX_SOURCES} links.` };
+    return { draft, error: `Add at most ${MAX_SOURCES} sources.` };
   }
   return {
     draft: {
@@ -81,11 +103,14 @@ function addLink(draft: Draft, raw: string): { draft: Draft; error: string | nul
 }
 
 function SettingsForm({ initial }: { initial: Draft }) {
-  const save = useMutation(api.settings.save);
+  const router = useRouter();
+  const [baseline, setBaseline] = useState(initial);
   const [draft, setDraft] = useState(initial);
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
   const [saved, setSaved] = useState(false);
+
+  const isDirty = !sameDraft(draft, baseline);
 
   function commitTopic() {
     if (!draft.topicDraft.trim()) {
@@ -94,6 +119,9 @@ function SettingsForm({ initial }: { initial: Draft }) {
     const next = addTopics(draft, draft.topicDraft);
     setDraft(next.draft);
     setError(next.error);
+    if (!next.error) {
+      setSaved(false);
+    }
     return next.error === null;
   }
 
@@ -104,6 +132,9 @@ function SettingsForm({ initial }: { initial: Draft }) {
     const next = addLink(draft, draft.urlDraft);
     setDraft(next.draft);
     setError(next.error);
+    if (!next.error) {
+      setSaved(false);
+    }
     return next.error === null;
   }
 
@@ -121,6 +152,12 @@ function SettingsForm({ initial }: { initial: Draft }) {
     }
     event.preventDefault();
     commitLink();
+  }
+
+  function onDiscard() {
+    setDraft(baseline);
+    setError(null);
+    setSaved(false);
   }
 
   async function onSubmit(event: FormEvent<HTMLFormElement>) {
@@ -147,19 +184,23 @@ function SettingsForm({ initial }: { initial: Draft }) {
     setError(null);
     setPending(true);
     try {
-      const stored = await save({
+      const result = await savePreferencesAction({
         topics: next.topics,
-        cadence: next.cadence,
         enabled: next.enabled,
         urls: next.sources.map((source) => source.url),
       });
-      setDraft(draftFromServer(stored));
+      if ("error" in result) {
+        setError(result.error);
+        return;
+      }
+      const nextBaseline = draftFromServer(result.preferences);
+      setBaseline(nextBaseline);
+      setDraft(nextBaseline);
       setSaved(true);
+      router.refresh();
     } catch (caught) {
       setError(
-        caught instanceof ConvexError && typeof caught.data === "string"
-          ? caught.data
-          : "Could not save settings.",
+        caught instanceof Error ? caught.message : "Could not save settings.",
       );
     } finally {
       setPending(false);
@@ -167,236 +208,271 @@ function SettingsForm({ initial }: { initial: Draft }) {
   }
 
   return (
-    <form onSubmit={onSubmit} className="flex flex-col gap-8 md:gap-10">
-      <section className="flex flex-col gap-3">
-        <div>
-          <h2 className="queue-section-label">Topics</h2>
-          <p className="text-sm text-white/45 md:text-base">
-            Subjects you want from those sites. {draft.topics.length}/{MAX_TOPICS}
-          </p>
-        </div>
-        <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
-          <Input
-            value={draft.topicDraft}
-            onChange={(event) => {
-              setDraft({ ...draft, topicDraft: event.target.value });
-              setSaved(false);
-            }}
-            onKeyDown={onTopicKeyDown}
-            placeholder="AI, TypeScript, games"
-            aria-label="Add a topic"
-            className={fieldClass}
-          />
-          <Button
-            type="button"
-            onClick={commitTopic}
-            disabled={!draft.topicDraft.trim()}
-            className="h-11 rounded-full px-5 sm:flex-none md:h-12"
-          >
-            Add
-          </Button>
-        </div>
+    <form onSubmit={onSubmit} className="w-full max-w-2xl">
+      <VStack gap={8} className="md:gap-10">
+        <VStack as="section" gap={3} aria-labelledby="sources-heading">
+          <VStack gap={1}>
+            <HStack gap={2} hAlign="between" vAlign="center">
+              <Heading
+                level={2}
+                id="sources-heading"
+                className="text-2xl font-semibold tracking-tight"
+              >
+                Sources
+              </Heading>
+              <Text type="supporting">
+                {draft.sources.length}/{MAX_SOURCES}
+              </Text>
+            </HStack>
+          <Text as="p" color="secondary" className="text-sm md:text-base">
+            Websites and feeds to pull new articles from.
+          </Text>
+        </VStack>
+        <HStack gap={2} vAlign="center" className="w-full">
+          <StackItem size="fill">
+            <TextInput
+              label="Add a source URL"
+              isLabelHidden
+              autoComplete="url"
+              value={draft.urlDraft}
+              onChange={(value) => {
+                setDraft({ ...draft, urlDraft: value });
+                setSaved(false);
+              }}
+              onKeyDown={onLinkKeyDown}
+              placeholder="https://news.ycombinator.com/"
+              width="100%"
+            />
+          </StackItem>
+          <StackItem size="static">
+            <Button
+              type="button"
+              label="Add source"
+              variant="secondary"
+              onClick={commitLink}
+              isDisabled={!draft.urlDraft.trim()}
+            >
+              Add
+            </Button>
+          </StackItem>
+        </HStack>
+        {draft.sources.length > 0 ? (
+          <VStack as="ul" gap={0}>
+            {draft.sources.map((source) => (
+              <HStack
+                as="li"
+                key={source.url}
+                gap={3}
+                hAlign="between"
+                vAlign="center"
+                paddingBlock={3}
+                className="border-b border-border last:border-b-0"
+              >
+                <VStack gap={0.5} className="min-w-0 flex-1">
+                  <Text maxLines={1} hasTruncateTooltip={false} weight="medium">
+                    {source.host}
+                  </Text>
+                  <Text type="supporting" maxLines={1} hasTruncateTooltip={false}>
+                    {source.url}
+                  </Text>
+                </VStack>
+                <StackItem size="static">
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    label={`Remove ${source.host}`}
+                    onClick={() => {
+                      setDraft({
+                        ...draft,
+                        sources: draft.sources.filter(
+                          (item) => item.url !== source.url,
+                        ),
+                      });
+                      setSaved(false);
+                    }}
+                  >
+                    Remove
+                  </Button>
+                </StackItem>
+              </HStack>
+            ))}
+          </VStack>
+        ) : null}
+      </VStack>
+
+      <VStack as="section" gap={3} aria-labelledby="topics-heading">
+        <VStack gap={1}>
+          <HStack gap={2} hAlign="between" vAlign="center">
+            <Heading
+              level={2}
+              id="topics-heading"
+              className="text-2xl font-semibold tracking-tight"
+            >
+              Topics
+            </Heading>
+            <Text type="supporting">
+              {draft.topics.length}/{MAX_TOPICS}
+            </Text>
+          </HStack>
+          <Text as="p" color="secondary" className="text-sm md:text-base">
+            Subjects to look for across your sources.
+          </Text>
+        </VStack>
+        <HStack gap={2} vAlign="center" className="w-full">
+          <StackItem size="fill">
+            <TextInput
+              label="Add a topic"
+              isLabelHidden
+              value={draft.topicDraft}
+              onChange={(value) => {
+                setDraft({ ...draft, topicDraft: value });
+                setSaved(false);
+              }}
+              onKeyDown={onTopicKeyDown}
+              placeholder="AI, TypeScript, games"
+              width="100%"
+            />
+          </StackItem>
+          <StackItem size="static">
+            <Button
+              type="button"
+              label="Add topic"
+              variant="secondary"
+              onClick={commitTopic}
+              isDisabled={!draft.topicDraft.trim()}
+            >
+              Add
+            </Button>
+          </StackItem>
+        </HStack>
         {draft.topics.length > 0 ? (
-          <ul className="flex flex-wrap gap-2">
+          <HStack as="ul" gap={2} wrap="wrap">
             {draft.topics.map((topic) => (
-              <li key={topic}>
-                <button
-                  type="button"
-                  className="inline-flex items-center gap-1.5 rounded-full bg-white/10 px-3 py-1.5 text-sm text-white hover:bg-white/16 md:text-base"
-                  onClick={() => {
+              <VStack as="li" key={topic}>
+                <Token
+                  label={topic}
+                  onRemove={() => {
                     setDraft({
                       ...draft,
                       topics: draft.topics.filter((item) => item !== topic),
                     });
                     setSaved(false);
                   }}
-                >
-                  {topic}
-                  <X className="size-3.5 text-white/60" strokeWidth={2} />
-                  <span className="sr-only">Remove {topic}</span>
-                </button>
-              </li>
+                />
+              </VStack>
             ))}
-          </ul>
+          </HStack>
         ) : null}
-      </section>
+      </VStack>
 
-      <section className="flex flex-col gap-3">
-        <div>
-          <h2 className="queue-section-label">Links</h2>
-          <p className="text-sm text-white/45 md:text-base">
-            Sites the digest stays inside. {draft.sources.length}/{MAX_SOURCES}
-          </p>
-        </div>
-        <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
-          <Input
-            type="text"
-            inputMode="url"
-            autoComplete="url"
-            value={draft.urlDraft}
-            onChange={(event) => {
-              setDraft({ ...draft, urlDraft: event.target.value });
+      <VStack as="section" gap={3} aria-labelledby="discovery-heading">
+        <VStack gap={1}>
+          <Heading
+            level={2}
+            id="discovery-heading"
+            className="text-2xl font-semibold tracking-tight"
+          >
+            Automatic discovery
+          </Heading>
+          <Text as="p" color="secondary" className="text-sm md:text-base">
+            Checks your sources when you open the app, at most every 4 hours.
+          </Text>
+        </VStack>
+        <VStack
+          padding={4}
+          className="rounded-xl border border-border"
+        >
+          <Switch
+            label="Automatic discovery"
+            description={
+              draft.enabled
+                ? "On — new matching articles appear on Home"
+                : "Off — only manually saved articles appear"
+            }
+            value={draft.enabled}
+            labelPosition="start"
+            labelSpacing="spread"
+            width="100%"
+            onChange={(checked) => {
+              setDraft({ ...draft, enabled: checked });
               setSaved(false);
             }}
-            onKeyDown={onLinkKeyDown}
-            placeholder="https://news.ycombinator.com/"
-            aria-label="Add a link"
-            className={fieldClass}
           />
-          <Button
-            type="button"
-            onClick={commitLink}
-            disabled={!draft.urlDraft.trim()}
-            className="h-11 rounded-full px-5 sm:flex-none md:h-12"
-          >
-            Add
-          </Button>
-        </div>
-        {draft.sources.length > 0 ? (
-          <ul className="flex flex-col">
-            {draft.sources.map((source) => (
-              <li
-                key={source.url}
-                className="flex items-center justify-between gap-3 border-b border-white/10 py-3"
-              >
-                <span className="min-w-0">
-                  <span className="block truncate text-[15px] text-white md:text-lg">
-                    {source.host}
-                  </span>
-                  <span className="block truncate text-sm text-white/40">
-                    {source.url}
-                  </span>
-                </span>
-                <button
-                  type="button"
-                  className="shrink-0 rounded-full px-3 py-1.5 text-sm text-white/70 hover:bg-white/8 hover:text-white"
-                  onClick={() => {
-                    setDraft({
-                      ...draft,
-                      sources: draft.sources.filter(
-                        (item) => item.url !== source.url,
-                      ),
-                    });
-                    setSaved(false);
-                  }}
-                >
-                  Remove
-                </button>
-              </li>
-            ))}
-          </ul>
-        ) : null}
-      </section>
+        </VStack>
+      </VStack>
 
-      <section className="flex flex-col gap-3">
-        <div>
-          <h2 className="queue-section-label">Schedule</h2>
-          <p className="text-sm text-white/45 md:text-base">
-            How often to check these sites.
-          </p>
-        </div>
-        <div className="flex flex-wrap gap-2" role="radiogroup" aria-label="Schedule">
-          {CADENCES.map((cadence) => {
-            const selected = draft.cadence === cadence;
-            return (
-              <button
-                key={cadence}
+      <VStack gap={3} paddingBlockStart={6} className="border-t border-border">
+        <HStack gap={3} hAlign="between" vAlign="center" wrap="wrap">
+          <HStack gap={2} vAlign="center">
+            {isDirty ? (
+              <>
+                <StatusDot variant="warning" label="Unsaved changes" />
+                <Text as="p" color="secondary" className="text-sm" role="status">
+                  You have unsaved changes
+                </Text>
+              </>
+            ) : saved ? (
+              <Text as="p" type="supporting" role="status">
+                Changes saved
+              </Text>
+            ) : (
+              <Text as="p" type="supporting">
+                All changes saved
+              </Text>
+            )}
+          </HStack>
+          <HStack gap={2} vAlign="center">
+            {isDirty ? (
+              <Button
                 type="button"
-                role="radio"
-                aria-checked={selected}
-                className={
-                  selected
-                    ? "rounded-full bg-white px-4 py-2 text-sm text-black md:text-base"
-                    : "rounded-full border border-white/15 px-4 py-2 text-sm text-white/80 hover:bg-white/8 md:text-base"
-                }
-                onClick={() => {
-                  setDraft({ ...draft, cadence });
-                  setSaved(false);
-                }}
-              >
-                {cadenceLabel(cadence)}
-              </button>
-            );
-          })}
-        </div>
-        <button
-          type="button"
-          role="switch"
-          aria-checked={draft.enabled}
-          className="flex items-center justify-between gap-4 rounded-2xl border border-white/10 px-4 py-3 text-left"
-          onClick={() => {
-            setDraft({ ...draft, enabled: !draft.enabled });
-            setSaved(false);
-          }}
-        >
-          <span>
-            <span className="block text-[15px] text-white md:text-lg">
-              Scheduled digest
-            </span>
-            <span className="block text-sm text-white/45">
-              {draft.enabled ? "On" : "Off"}
-            </span>
-          </span>
-          <span
-            aria-hidden
-            className={
-              draft.enabled
-                ? "relative h-7 w-12 shrink-0 rounded-full bg-white"
-                : "relative h-7 w-12 shrink-0 rounded-full bg-white/15"
-            }
-          >
-            <span
-              className={
-                draft.enabled
-                  ? "absolute top-0.5 left-5 size-6 rounded-full bg-black"
-                  : "absolute top-0.5 left-0.5 size-6 rounded-full bg-white"
-              }
+                label="Discard"
+                variant="ghost"
+                isDisabled={pending}
+                onClick={onDiscard}
+              />
+            ) : null}
+            <Button
+              type="submit"
+              label={pending ? "Saving…" : "Save changes"}
+              variant="primary"
+              isLoading={pending}
+              isDisabled={!isDirty && !pending}
             />
-          </span>
-        </button>
-      </section>
-
-      <div className="flex flex-col items-start gap-3">
-        <div className="flex items-center gap-3">
-          <Button
-            type="submit"
-            disabled={pending}
-            className="h-11 rounded-full px-6 md:h-12"
-          >
-            {pending ? "Saving…" : "Save"}
-          </Button>
-          {saved ? <p className="text-sm text-white/55">Saved</p> : null}
-        </div>
+          </HStack>
+        </HStack>
         {error ? (
-          <p className="text-sm text-red-300" role="alert">
+          <Text as="p" className="text-sm text-destructive" role="alert">
             {error}
-          </p>
+          </Text>
         ) : null}
-      </div>
+      </VStack>
+      </VStack>
     </form>
   );
 }
 
-export function SettingsView() {
-  const settings = useQuery(api.settings.get);
-
+export function SettingsView({
+  settings,
+  loadError = null,
+}: {
+  settings: Preferences | null;
+  loadError?: string | null;
+}) {
   return (
     <AppChrome>
-      <section
-        className="queue-frame mx-auto w-full flex-1 pb-28 pt-5 md:pb-36 md:pt-9"
-        aria-label="Digest settings"
-      >
-        {settings === undefined ? (
-          <div className="flex flex-col gap-4">
-            <Skeleton className="h-8 w-32 rounded-lg bg-white/8" />
-            <Skeleton className="h-12 rounded-full bg-white/8" />
-            <Skeleton className="h-12 rounded-full bg-white/8" />
-            <Skeleton className="h-12 w-28 rounded-full bg-white/8" />
-          </div>
-        ) : (
+      <PageFrame label="Digest settings">
+        <Heading level={1} className="sr-only text-3xl">
+          Settings
+        </Heading>
+        {settings ? (
           <SettingsForm initial={draftFromServer(settings)} />
+        ) : (
+          <Text as="p" className="text-sm text-destructive" role="alert">
+            {loadError ?? "Could not load settings."}
+          </Text>
         )}
-      </section>
+      </PageFrame>
     </AppChrome>
   );
 }

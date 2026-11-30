@@ -8,12 +8,16 @@
  * @module
  */
 
+import type * as activity from "../activity.js";
 import type * as articles from "../articles.js";
 import type * as collect from "../collect.js";
 import type * as crons from "../crons.js";
+import type * as engagement from "../engagement.js";
 import type * as finds from "../finds.js";
 import type * as lib_auth from "../lib/auth.js";
 import type * as lib_validators from "../lib/validators.js";
+import type * as research from "../research.js";
+import type * as researchAction from "../researchAction.js";
 import type * as settings from "../settings.js";
 
 import type {
@@ -23,12 +27,16 @@ import type {
 } from "convex/server";
 
 declare const fullApi: ApiFromModules<{
+  activity: typeof activity;
   articles: typeof articles;
   collect: typeof collect;
   crons: typeof crons;
+  engagement: typeof engagement;
   finds: typeof finds;
   "lib/auth": typeof lib_auth;
   "lib/validators": typeof lib_validators;
+  research: typeof research;
+  researchAction: typeof researchAction;
   settings: typeof settings;
 }>;
 
