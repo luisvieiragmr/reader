@@ -1,8 +1,13 @@
 import Exa from "exa-js";
 import { articleFromResearch, type ResearchArticle } from "./research-article";
 
-const SYSTEM_PROMPT =
-  "Write for one reader who has been reading around this subject. Use only the retrieved pages. Cite every concrete claim with a markdown link like [Publisher](https://…). Leave out claims you cannot verify. English, three to six short sections, no preamble.";
+const SYSTEM_PROMPT = `Write one in-depth article that explores this subject for a reader who has already been reading around it.
+
+Use only the retrieved pages. Cite every concrete claim, figure, and quotation with a markdown link like [Publisher](https://…). Leave out claims you cannot verify. State each claim once.
+
+English. No preamble.
+
+Five to eight sections, each several paragraphs of prose under a specific heading. Move through the subject: what it is and why it matters now, what has changed, where sources disagree, the evidence (figures, cases, mechanisms), and what is still unresolved. Prefer primary reporting and distinct viewpoints over repeated coverage of the same fact.`;
 
 export async function writeResearchArticle(args: {
   apiKey: string;
@@ -11,19 +16,33 @@ export async function writeResearchArticle(args: {
   const exa = new Exa(args.apiKey);
   const result = await exa.search(args.subject, {
     type: "deep",
-    objective: `Gather recent, well-sourced reporting to write one article on "${args.subject}".`,
+    objective: `Gather recent primary reporting, data, and disagreeing viewpoints sufficient for one in-depth exploration of "${args.subject}": what it is, what changed, where sources conflict, and what remains unresolved.`,
     systemPrompt: SYSTEM_PROMPT,
     outputSchema: {
       type: "object",
       properties: {
-        title: { type: "string", description: "Article headline" },
+        title: {
+          type: "string",
+          description:
+            "Specific headline for this exploration. Do not repeat the search query.",
+        },
         sections: {
           type: "array",
+          description:
+            "Five to eight sections that explore the subject in the order given in the system prompt.",
           items: {
             type: "object",
             properties: {
-              heading: { type: "string" },
-              text: { type: "string", description: "Section prose in markdown" },
+              heading: {
+                type: "string",
+                description:
+                  "Specific section title, not a generic label such as Overview.",
+              },
+              text: {
+                type: "string",
+                description:
+                  "Several paragraphs of markdown prose. Cite every concrete claim with a markdown link. No bullet lists.",
+              },
             },
             required: ["heading", "text"],
           },
