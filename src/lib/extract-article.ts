@@ -501,7 +501,7 @@ export async function extractArticle(rawUrl: string): Promise<ExtractedArticle> 
     return extractArticleFromPdf(document.bytes, url);
   }
   const article = await extract(url, undefined, async () => {
-    return new Response(document.bytes, { status: 200 });
+    return new Response(Buffer.from(document.bytes), { status: 200 });
   });
   return formatExtractedArticle(article, url);
 }

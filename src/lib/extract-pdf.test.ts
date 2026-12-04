@@ -79,7 +79,7 @@ test("saves a PDF URL from its bytes when the content type is missing", async ()
   vi.stubGlobal(
     "fetch",
     vi.fn(async () => {
-      return new Response(bytes, {
+      return new Response(Buffer.from(bytes), {
         headers: { "content-type": "application/octet-stream" },
       });
     }),
@@ -126,7 +126,7 @@ test("rejects a PDF larger than 20MB before parsing it", async () => {
   vi.stubGlobal(
     "fetch",
     vi.fn(async () => {
-      return new Response(bytes, {
+      return new Response(Buffer.from(bytes), {
         headers: {
           "content-type": "application/pdf",
           "content-length": String(21 * 1024 * 1024),
