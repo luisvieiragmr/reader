@@ -28,6 +28,8 @@ export default defineSchema({
     topics: v.array(v.string()),
     enabled: v.boolean(),
     nextRunAt: v.union(v.number(), v.null()),
+    // Legacy prod field; new writes omit it.
+    cadence: v.optional(v.string()),
   }).index("by_user", ["userId"]),
 
   sources: defineTable({
