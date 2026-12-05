@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { afterEach, expect, test, vi } from "vitest";
+import { MAX_PDF_BYTES } from "./article-document";
 import { extractArticle } from "./extract-article";
 import { extractArticleFromPdf } from "./extract-pdf";
 
@@ -119,7 +120,7 @@ test("rejects an empty PDF and a PDF that is not a document", async () => {
   );
 });
 
-test("rejects a PDF larger than 20MB before parsing it", async () => {
+test("rejects a PDF over the size limit before parsing it", async () => {
   const bytes = pdfDocument({
     lines: [{ y: 720, text: "This body is smaller than the declared length." }],
   });
@@ -129,25 +130,26 @@ test("rejects a PDF larger than 20MB before parsing it", async () => {
       return new Response(Buffer.from(bytes), {
         headers: {
           "content-type": "application/pdf",
-          "content-length": String(21 * 1024 * 1024),
+          "content-length": String(MAX_PDF_BYTES + 1),
         },
       });
     }),
   );
 
   await expect(extractArticle(PDF_URL)).rejects.toThrow(
-    "That PDF is too large to save.",
+    "This PDF exceeds Reader’s 64 MiB limit.",
   );
 });
 
-test("stops reading a PDF stream once it passes 20MB", async () => {
+test("stops reading a PDF stream once it passes the size limit", async () => {
   const chunk = new Uint8Array(1024 * 1024);
   chunk.set([0x25, 0x50, 0x44, 0x46], 0);
+  const maxPulls = MAX_PDF_BYTES / chunk.byteLength + 10;
   let pulls = 0;
   const stream = new ReadableStream<Uint8Array>({
     pull(controller) {
       pulls += 1;
-      if (pulls > 30) {
+      if (pulls > maxPulls) {
         controller.close();
         return;
       }
@@ -164,9 +166,9 @@ test("stops reading a PDF stream once it passes 20MB", async () => {
   );
 
   await expect(extractArticle("https://cdn.example.com/huge")).rejects.toThrow(
-    "That PDF is too large to save.",
+    "This PDF exceeds Reader’s 64 MiB limit.",
   );
-  expect(pulls).toBeLessThan(30);
+  expect(pulls).toBeLessThan(maxPulls);
 });
 
 test("reports the HTTP status when a document URL fails", async () => {

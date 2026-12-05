@@ -18,6 +18,7 @@ import type * as lib_auth from "../lib/auth.js";
 import type * as lib_validators from "../lib/validators.js";
 import type * as research from "../research.js";
 import type * as researchAction from "../researchAction.js";
+import type * as safari from "../safari.js";
 import type * as settings from "../settings.js";
 
 import type {
@@ -37,6 +38,7 @@ declare const fullApi: ApiFromModules<{
   "lib/validators": typeof lib_validators;
   research: typeof research;
   researchAction: typeof researchAction;
+  safari: typeof safari;
   settings: typeof settings;
 }>;
 

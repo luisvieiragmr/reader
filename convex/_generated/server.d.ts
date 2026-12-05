@@ -34,6 +34,7 @@ type Env = {
   readonly EXA_API_KEY: string;
   readonly MCP_RESOURCE_URL: string | undefined;
   readonly OPENAI_API_KEY: string | undefined;
+  readonly SAFARI_EXTENSION_SECRET: string | undefined;
 };
 
 /**

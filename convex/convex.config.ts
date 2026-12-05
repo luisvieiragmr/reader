@@ -7,6 +7,7 @@ const app = defineApp({
     EXA_API_KEY: v.string(),
     MCP_RESOURCE_URL: v.optional(v.string()),
     OPENAI_API_KEY: v.optional(v.string()),
+    SAFARI_EXTENSION_SECRET: v.optional(v.string()),
   },
 });
 

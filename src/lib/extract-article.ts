@@ -1,3 +1,4 @@
+import { ArticleSizeError, MAX_PDF_BYTES, isPdfContentType, startsWithPdf } from "./article-document";
 import {
   addTransformations,
   extract,
@@ -328,10 +329,6 @@ function limitBody(markdown: string): string {
   return `${markdown.slice(0, MAX_BODY_CHARS)}\n\n…`;
 }
 
-const MAX_PDF_BYTES = 20 * 1024 * 1024;
-
-const PDF_HEADER = [0x25, 0x50, 0x44, 0x46] as const;
-
 function fetchDocument(articleUrl: string): Promise<Response> {
   return fetch(articleUrl, {
     headers: {
@@ -340,10 +337,6 @@ function fetchDocument(articleUrl: string): Promise<Response> {
     },
     redirect: "follow",
   });
-}
-
-function isPdfContentType(contentType: string): boolean {
-  return contentType.toLowerCase().includes("application/pdf");
 }
 
 function declaredLength(response: Response): number | undefined {
@@ -358,12 +351,8 @@ function declaredLength(response: Response): number | undefined {
   return value;
 }
 
-function startsWithPdf(bytes: Uint8Array): boolean {
-  return PDF_HEADER.every((byte, index) => bytes[index] === byte);
-}
-
 function leadingBytes(chunks: Uint8Array[], next?: Uint8Array): Uint8Array {
-  const header = new Uint8Array(PDF_HEADER.length);
+  const header = new Uint8Array(4);
   let filled = 0;
   for (const source of next ? [...chunks, next] : chunks) {
     const take = Math.min(source.byteLength, header.length - filled);
@@ -395,7 +384,7 @@ async function readDocumentBytes(
   if (!response.body) {
     const bytes = new Uint8Array(await response.arrayBuffer());
     if ((pdfHint || startsWithPdf(bytes)) && bytes.byteLength > MAX_PDF_BYTES) {
-      throw new Error("That PDF is too large to save.");
+      throw new ArticleSizeError(true);
     }
     return bytes;
   }
@@ -417,7 +406,7 @@ async function readDocumentBytes(
         pdf = true;
       }
       if (pdf && total + value.byteLength > MAX_PDF_BYTES) {
-        throw new Error("That PDF is too large to save.");
+        throw new ArticleSizeError(true);
       }
       chunks.push(value);
       total += value.byteLength;
@@ -430,8 +419,9 @@ async function readDocumentBytes(
 
 async function loadDocument(
   url: string,
+  fetcher = fetchDocument,
 ): Promise<{ bytes: Uint8Array; pdf: boolean }> {
-  const response = await fetchDocument(url);
+  const response = await fetcher(url);
   if (response.status >= 400) {
     throw new Error(`Request failed with error code ${response.status}`);
   }
@@ -439,7 +429,7 @@ async function loadDocument(
   const declared = declaredLength(response);
   if (pdfHint && declared !== undefined && declared > MAX_PDF_BYTES) {
     await response.body?.cancel().catch(() => {});
-    throw new Error("That PDF is too large to save.");
+    throw new ArticleSizeError(true);
   }
   const bytes = await readDocumentBytes(response, pdfHint);
   return { bytes, pdf: pdfHint || startsWithPdf(bytes) };
@@ -493,9 +483,12 @@ export async function extractArticleFromHtml(
   return formatExtractedArticle(article, url);
 }
 
-export async function extractArticle(rawUrl: string): Promise<ExtractedArticle> {
+export async function extractArticle(
+  rawUrl: string,
+  fetcher?: (url: string) => Promise<Response>,
+): Promise<ExtractedArticle> {
   const url = normalizeUrl(rawUrl);
-  const document = await loadDocument(url);
+  const document = await loadDocument(url, fetcher);
   if (document.pdf) {
     const { extractArticleFromPdf } = await import("./extract-pdf");
     return extractArticleFromPdf(document.bytes, url);

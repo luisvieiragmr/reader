@@ -6,7 +6,7 @@ import { requireUserId } from "./lib/auth";
 import { articleDoc, articleSummary } from "./lib/validators";
 import type { Id } from "./_generated/dataModel";
 
-const saveFields = {
+export const saveFields = {
   url: v.string(),
   title: v.string(),
   author: v.optional(v.string()),
@@ -152,23 +152,29 @@ export const getByUrl = query({
   },
 });
 
+export async function saveArticleForUser(
+  ctx: MutationCtx,
+  userId: string,
+  article: SaveFields,
+) {
+  const id = await upsertArticle(ctx, userId, article, "saved");
+  await recordSignal(ctx, {
+    userId,
+    articleId: id,
+    saved: true,
+    opens: 0,
+    dwellMs: 0,
+    maxProgress: 0,
+    now: Date.now(),
+  });
+  return id;
+}
+
 export const save = mutation({
   args: saveFields,
   returns: v.id("articles"),
-  handler: async (ctx, args) => {
-    const userId = await requireUserId(ctx);
-    const id = await upsertArticle(ctx, userId, args, "saved");
-    await recordSignal(ctx, {
-      userId,
-      articleId: id,
-      saved: true,
-      opens: 0,
-      dwellMs: 0,
-      maxProgress: 0,
-      now: Date.now(),
-    });
-    return id;
-  },
+  handler: async (ctx, args) =>
+    saveArticleForUser(ctx, await requireUserId(ctx), args),
 });
 
 export const latestBrief = query({

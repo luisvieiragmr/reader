@@ -2,6 +2,7 @@
 
 import { useState, type FormEvent, type KeyboardEvent } from "react";
 import { Button } from "@astryxdesign/core/Button";
+import { Link } from "@astryxdesign/core/Link";
 import { Heading } from "@astryxdesign/core/Heading";
 import { HStack, StackItem, VStack } from "@astryxdesign/core/Stack";
 import { StatusDot } from "@astryxdesign/core/StatusDot";
@@ -455,9 +456,11 @@ function SettingsForm({ initial }: { initial: Draft }) {
 export function SettingsView({
   settings,
   loadError = null,
+  safariEnabled = false,
 }: {
   settings: Preferences | null;
   loadError?: string | null;
+  safariEnabled?: boolean;
 }) {
   return (
     <AppChrome>
@@ -471,6 +474,11 @@ export function SettingsView({
           <Text as="p" className="text-sm text-destructive" role="alert">
             {loadError ?? "Could not load settings."}
           </Text>
+        )}
+        {safariEnabled && (
+          <VStack paddingBlockStart={6}>
+            <Link href="/extension/connect">Manage Safari connections</Link>
+          </VStack>
         )}
       </PageFrame>
     </AppChrome>

@@ -8,6 +8,9 @@ const isPublicRoute = createRouteMatcher([
   // OAuth discovery is public; MCP validates its own OAuth bearer token.
   "/.well-known(.*)",
   "/api/mcp(.*)",
+  // Safari routes validate the connection proof or scoped save credential.
+  "/api/extension/connect",
+  "/api/extension/articles",
 ]);
 
 const isReaderApi = createRouteMatcher([

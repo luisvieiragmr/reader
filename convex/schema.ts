@@ -23,6 +23,20 @@ export default defineSchema({
     .index("by_user_and_url", ["userId", "url"])
     .index("by_user_and_origin", ["userId", "origin"]),
 
+  safariConnections: defineTable({
+    requestId: v.string(),
+    challenge: v.string(),
+    userId: v.string(),
+    approvalExpiresAt: v.number(),
+    credentialHash: v.optional(v.string()),
+    credentialExpiresAt: v.optional(v.number()),
+    windowStart: v.optional(v.number()),
+    saveAttempts: v.optional(v.number()),
+  })
+    .index("by_request", ["requestId"])
+    .index("by_credential", ["credentialHash"])
+    .index("by_user", ["userId"]),
+
   preferences: defineTable({
     userId: v.string(),
     topics: v.array(v.string()),

@@ -26,17 +26,15 @@ async function SettingsContent() {
     return <LoginSurface />;
   }
 
-  try {
-    const settings = await readPreferences(viewer.convex);
-    return <SettingsView settings={settings} />;
-  } catch (error) {
-    return (
-      <SettingsView
-        settings={null}
-        loadError={readerErrorMessage(error, "Could not load settings.")}
-      />
-    );
-  }
+  const safariEnabled = (process.env.SAFARI_EXTENSION_SECRET?.length ?? 0) >= 32;
+
+  const { settings, loadError } = await readPreferences(viewer.convex)
+    .then((settings) => ({ settings, loadError: null }))
+    .catch((error: unknown) => ({
+      settings: null,
+      loadError: readerErrorMessage(error, "Could not load settings."),
+    }));
+  return <SettingsView settings={settings} loadError={loadError} safariEnabled={safariEnabled} />;
 }
 
 export default function SettingsPage() {
