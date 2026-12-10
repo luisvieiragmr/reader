@@ -1,0 +1,44 @@
+<!doctype html>
+<!-- Synthetic prose in the DOM structure observed on X on 2026-12-10. -->
+<html>
+  <head>
+    <link rel="canonical" href="https://x.com/lgrammel/status/2130963806859796921">
+    <meta property="article:author" content="https://x.com/lgrammel">
+    <meta property="article:published_time" content="2026-12-10T09:52:17.000Z">
+  </head>
+  <body>
+    <nav>Navigation should never enter the saved body.</nav>
+    <main>
+      <article>
+        <a href="/lgrammel">Lars Grammel</a>
+        <a href="/lgrammel">@lgrammel</a>
+        <div>
+          <h1 data-article-part="title">Building reliable readers</h1>
+          <div data-article-part="byline">6 min read</div>
+          <div data-article-part="body">
+            <style>.article-style { color: red; }</style>
+            <div class="x-article-body">
+              <div data-article-body-html>
+                <p>A reader should preserve the full article that someone opened in their browser. Capturing only a preview loses the details that made the article worth saving in the first place.</p>
+                <h3>Preserve the structure</h3>
+                <ul><li>Keep <strong>headings</strong> and <em>emphasis</em>.</li><li>Keep links and images alongside the text.</li></ul>
+                <p>Read the <a href="/lgrammel/articles">author's articles</a> for more examples.</p>
+                <figure><img src="https://pbs.twimg.com/media/example.jpg" alt="A capture diagram"><figcaption>The article capture flow.</figcaption></figure>
+                <pre><code>const complete = true;
+save(complete);</code></pre>
+                <script>privatePageState()</script>
+                <!-- private page metadata -->
+                <p hidden>Hidden private text</p>
+                <button>Share this article</button>
+              </div>
+              <div data-article-body-html><p>The final paragraph belongs in the saved copy too. A successful response should mean that the reader received usable content, rather than a loading screen or a sign-in prompt.</p></div>
+            </div>
+          </div>
+        </div>
+        <a href="/lgrammel/status/2130963806859796921">Published today</a>
+        <button>Like</button>
+      </article>
+      <article><p>A reply that must not be captured.</p></article>
+    </main>
+  </body>
+</html>

@@ -17,6 +17,7 @@ await Promise.all([
   writeFile(new URL("manifest.json", dist), `${JSON.stringify(manifest, null, 2)}\n`),
   writeFile(new URL("config.js", dist), `const READER_ORIGIN = ${JSON.stringify(origin)};\n`),
   copyFile(new URL("background.js", source), new URL("background.js", dist)),
+  copyFile(new URL("capture-x-article.js", source), new URL("capture-x-article.js", dist)),
   cp(new URL("icons/", source), new URL("icons/", dist), { recursive: true }),
 ]);
 console.log(`Built Safari extension for ${origin}`);
