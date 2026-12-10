@@ -53,7 +53,7 @@ export function connectionCredential(requestId: string, verifier: string) {
   return sign(`credential:${requestId}:${verifier}`);
 }
 
-export async function readSafariJson(request: Request) {
+export async function readSafariJson(request: Request, maxBytes = 16_384) {
   const reader = request.body?.getReader();
   if (!reader) throw new HttpError("Invalid request.", 400);
   const chunks: Uint8Array[] = [];
@@ -63,7 +63,7 @@ export async function readSafariJson(request: Request) {
       const { value, done } = await reader.read();
       if (done) break;
       size += value.byteLength;
-      if (size > 16_384) throw new HttpError("Request is too large.", 413);
+      if (size > maxBytes) throw new HttpError("Request is too large.", 413);
       chunks.push(value);
     }
     const body: unknown = JSON.parse(Buffer.concat(chunks).toString("utf8"));

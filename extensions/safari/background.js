@@ -100,7 +100,28 @@ browser.action.onClicked.addListener(async (tab) => {
       await status(tabId, "connect", "Approve the Safari connection in Reader, then click again");
       return;
     }
-    const response = await post("/api/extension/articles", { url: tab.url }, token);
+    const body = { url: tab.url };
+    if (/^(?:(?:www|mobile|m)\.)?(?:x|twitter)\.com$/i.test(new URL(tab.url).hostname)) {
+      let results;
+      try {
+        results = await browser.scripting.executeScript({
+          target: { tabId },
+          func: globalThis.captureXArticle,
+          args: [tab.url],
+        });
+      } catch {
+        throw new Error("Allow Save to Reader access to this X page in Safari, then click again.");
+      }
+      const capture = results?.[0]?.result;
+      if (!capture || capture.error) {
+        throw new Error(capture?.error || "Open the full X article, wait for it to load, then save again.");
+      }
+      body.capture = capture;
+      if (new TextEncoder().encode(JSON.stringify(body)).byteLength > 1024 * 1024) {
+        throw new Error("This X article is too large to save.");
+      }
+    }
+    const response = await post("/api/extension/articles", body, token);
     if (response.status === 401) {
       await browser.storage.local.remove("token");
       await status(tabId, "connect", "Click to reconnect Safari to Reader");

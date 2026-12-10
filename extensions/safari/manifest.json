@@ -2,9 +2,10 @@
   "manifest_version": 3,
   "name": "Save to Reader",
   "description": "Save the current article to your Reader account.",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "permissions": [
     "activeTab",
+    "scripting",
     "storage"
   ],
   "host_permissions": [],
@@ -19,6 +20,7 @@
   "background": {
     "scripts": [
       "config.js",
+      "capture-x-article.js",
       "background.js"
     ]
   },
