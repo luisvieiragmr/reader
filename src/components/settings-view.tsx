@@ -20,8 +20,10 @@ import {
   MAX_TOPICS,
   normalizeSourceUrl,
   normalizeTopics,
+  type SourceKind,
   type SourceLink,
 } from "../../shared/settings";
+import { formatShortDateUtc } from "../../shared/text-clean";
 
 type Draft = {
   topics: string[];
@@ -29,12 +31,40 @@ type Draft = {
   sources: SourceLink[];
   urlDraft: string;
   enabled: boolean;
+  briefsEnabled: boolean;
 };
+
+function sourceKindLabel(kind: SourceKind): string {
+  switch (kind) {
+    case "feed":
+      return "Feed";
+    case "publication":
+      return "Blog";
+    case "aggregator":
+      return "Aggregator";
+  }
+}
+
+function sourceHealthSummary(source: SourceLink): string | null {
+  const parts: string[] = [];
+  const checked = formatShortDateUtc(source.lastFetchedAt);
+  if (checked) {
+    parts.push(`Checked ${checked}`);
+  }
+  if (source.itemCount !== undefined) {
+    parts.push(`${source.itemCount} ${source.itemCount === 1 ? "item" : "items"}`);
+  }
+  if (source.feedUrl && source.kind !== "feed") {
+    parts.push("Feed detected");
+  }
+  return parts.length > 0 ? parts.join(" · ") : null;
+}
 
 function draftFromServer(settings: {
   topics: string[];
   sources: SourceLink[];
   enabled: boolean;
+  briefsEnabled: boolean;
 }): Draft {
   return {
     topics: settings.topics,
@@ -42,11 +72,12 @@ function draftFromServer(settings: {
     sources: settings.sources,
     urlDraft: "",
     enabled: settings.enabled,
+    briefsEnabled: settings.briefsEnabled,
   };
 }
 
 function sameDraft(a: Draft, b: Draft): boolean {
-  if (a.enabled !== b.enabled) {
+  if (a.enabled !== b.enabled || a.briefsEnabled !== b.briefsEnabled) {
     return false;
   }
   if (a.topicDraft.trim() !== "" || a.urlDraft.trim() !== "") {
@@ -188,6 +219,7 @@ function SettingsForm({ initial }: { initial: Draft }) {
       const result = await savePreferencesAction({
         topics: next.topics,
         enabled: next.enabled,
+        briefsEnabled: next.briefsEnabled,
         urls: next.sources.map((source) => source.url),
       });
       if ("error" in result) {
@@ -259,45 +291,87 @@ function SettingsForm({ initial }: { initial: Draft }) {
         </HStack>
         {draft.sources.length > 0 ? (
           <VStack as="ul" gap={0}>
-            {draft.sources.map((source) => (
-              <HStack
-                as="li"
-                key={source.url}
-                gap={3}
-                hAlign="between"
-                vAlign="center"
-                paddingBlock={3}
-                className="border-b border-border last:border-b-0"
-              >
-                <VStack gap={0.5} className="min-w-0 flex-1">
-                  <Text maxLines={1} hasTruncateTooltip={false} weight="medium">
-                    {source.host}
-                  </Text>
-                  <Text type="supporting" maxLines={1} hasTruncateTooltip={false}>
-                    {source.url}
-                  </Text>
-                </VStack>
-                <StackItem size="static">
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    label={`Remove ${source.host}`}
-                    onClick={() => {
-                      setDraft({
-                        ...draft,
-                        sources: draft.sources.filter(
-                          (item) => item.url !== source.url,
-                        ),
-                      });
-                      setSaved(false);
-                    }}
-                  >
-                    Remove
-                  </Button>
-                </StackItem>
-              </HStack>
-            ))}
+            {draft.sources.map((source) => {
+              const healthSummary = source.lastError
+                ? null
+                : sourceHealthSummary(source);
+              return (
+                <HStack
+                  as="li"
+                  key={source.url}
+                  gap={3}
+                  hAlign="between"
+                  vAlign="center"
+                  paddingBlock={3}
+                  className="border-b border-border last:border-b-0"
+                >
+                  <VStack gap={1} className="min-w-0 flex-1">
+                    <HStack gap={2} vAlign="center" wrap="wrap">
+                      <Text
+                        maxLines={1}
+                        hasTruncateTooltip={false}
+                        weight="medium"
+                      >
+                        {source.host}
+                      </Text>
+                      {source.kind ? (
+                        <Token
+                          label={sourceKindLabel(source.kind)}
+                          size="sm"
+                          color="gray"
+                        />
+                      ) : null}
+                    </HStack>
+                    <Text
+                      type="supporting"
+                      maxLines={1}
+                      hasTruncateTooltip={false}
+                    >
+                      {source.url}
+                    </Text>
+                    {source.lastError ? (
+                      <HStack gap={1.5} vAlign="center">
+                        <StatusDot variant="warning" label="Source issue" />
+                        <Text
+                          type="supporting"
+                          maxLines={1}
+                          hasTruncateTooltip={false}
+                        >
+                          {source.lastError}
+                        </Text>
+                      </HStack>
+                    ) : healthSummary ? (
+                      <Text
+                        type="supporting"
+                        maxLines={1}
+                        hasTruncateTooltip={false}
+                      >
+                        {healthSummary}
+                      </Text>
+                    ) : null}
+                  </VStack>
+                  <StackItem size="static">
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      label={`Remove ${source.host}`}
+                      onClick={() => {
+                        setDraft({
+                          ...draft,
+                          sources: draft.sources.filter(
+                            (item) => item.url !== source.url,
+                          ),
+                        });
+                        setSaved(false);
+                      }}
+                    >
+                      Remove
+                    </Button>
+                  </StackItem>
+                </HStack>
+              );
+            })}
           </VStack>
         ) : null}
       </VStack>
@@ -374,32 +448,49 @@ function SettingsForm({ initial }: { initial: Draft }) {
             id="discovery-heading"
             className="text-2xl font-semibold tracking-tight"
           >
-            Automatic discovery
+            Discovery
           </Heading>
           <Text as="p" color="secondary" className="text-sm md:text-base">
             Checks your sources when you open the app, at most every 4 hours.
           </Text>
         </VStack>
-        <VStack
-          padding={4}
-          className="rounded-xl border border-border"
-        >
-          <Switch
-            label="Automatic discovery"
-            description={
-              draft.enabled
-                ? "On — new matching articles appear on Home"
-                : "Off — only manually saved articles appear"
-            }
-            value={draft.enabled}
-            labelPosition="start"
-            labelSpacing="spread"
-            width="100%"
-            onChange={(checked) => {
-              setDraft({ ...draft, enabled: checked });
-              setSaved(false);
-            }}
-          />
+        <VStack gap={0} className="rounded-xl border border-border">
+          <VStack padding={4} className="border-b border-border">
+            <Switch
+              label="Automatic discovery"
+              description={
+                draft.enabled
+                  ? "On — new matching articles appear on Home"
+                  : "Off — only manually saved articles appear"
+              }
+              value={draft.enabled}
+              labelPosition="start"
+              labelSpacing="spread"
+              width="100%"
+              onChange={(checked) => {
+                setDraft({ ...draft, enabled: checked });
+                setSaved(false);
+              }}
+            />
+          </VStack>
+          <VStack padding={4}>
+            <Switch
+              label="Research briefs"
+              description={
+                draft.briefsEnabled
+                  ? "On — generates short briefs from themes in your reading history"
+                  : "Off — no automatic research briefs"
+              }
+              value={draft.briefsEnabled}
+              labelPosition="start"
+              labelSpacing="spread"
+              width="100%"
+              onChange={(checked) => {
+                setDraft({ ...draft, briefsEnabled: checked });
+                setSaved(false);
+              }}
+            />
+          </VStack>
         </VStack>
       </VStack>
 

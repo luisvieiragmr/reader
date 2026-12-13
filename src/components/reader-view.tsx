@@ -9,7 +9,10 @@ import {
   type RefObject,
 } from "react";
 import { ArrowUpRight, Bookmark, PanelRight, Sparkles } from "lucide-react";
+import { Heading } from "@astryxdesign/core/Heading";
+import { HStack, VStack } from "@astryxdesign/core/Stack";
 import { Text } from "@astryxdesign/core/Text";
+import Link from "next/link";
 import { ArticleMarkdown } from "@/components/article-markdown";
 import {
   AppChrome,
@@ -24,11 +27,12 @@ import {
   AppearanceControls,
   ReaderSidePanel,
 } from "@/components/chrome/reader-side-panel";
-import type { ArticleDetail } from "@/lib/reader-api";
+import type { ArticleDetail, BriefProvenance } from "@/lib/reader-api";
 import {
   cleanDisplayText,
   formatReadTime,
   formatShortDateUtc,
+  hostOf,
 } from "../../shared/text-clean";
 
 const PROGRESS_MARKS = [25, 50, 80] as const;
@@ -350,15 +354,18 @@ function useReadingObserver(
 
 function ReaderArticle({
   article,
+  provenance = null,
   onProgress,
 }: {
   article: ArticleDetail;
+  provenance?: BriefProvenance | null;
   onProgress?: (value: number) => void;
 }) {
   const bodyRef = useRef<HTMLElement>(null);
   useReadingObserver(article._id, bodyRef, onProgress);
   const metaParts = formatMetaParts(article);
   const showOriginal = !article.url.startsWith("urn:reader:");
+  const supportArticles = provenance?.supportArticles ?? [];
 
   return (
     <div className="article-measure w-full px-4 pb-28 pt-6 sm:px-6 md:pb-32 md:pt-8">
@@ -392,15 +399,69 @@ function ReaderArticle({
       <article ref={bodyRef} className="article-body mt-7">
         <ArticleMarkdown body={article.bodyHtml} />
       </article>
+
+      {provenance && supportArticles.length > 0 ? (
+        <VStack
+          as="aside"
+          gap={3}
+          paddingBlockStart={6}
+          aria-labelledby="brief-provenance-heading"
+          className="mt-10 border-t border-border"
+        >
+          <VStack gap={0.5}>
+            <Heading
+              level={2}
+              id="brief-provenance-heading"
+              className="text-sm font-semibold tracking-tight text-foreground"
+            >
+              Based on {supportArticles.length}{" "}
+              {supportArticles.length === 1 ? "article" : "articles"} you read
+            </Heading>
+            {provenance.subject ? (
+              <Text as="p" type="supporting">
+                Topic: {cleanDisplayText(provenance.subject)}
+              </Text>
+            ) : null}
+          </VStack>
+          <VStack as="ul" gap={2}>
+            {supportArticles.map((item) => {
+              const sourceLabel = item.source
+                ? cleanDisplayText(item.source)
+                : hostOf(item.url);
+              return (
+                <HStack
+                  as="li"
+                  key={item._id}
+                  gap={2}
+                  vAlign="center"
+                  wrap="wrap"
+                >
+                  <Link
+                    href={`/read/${item._id}`}
+                    className="queue-focus rounded-sm text-sm font-medium text-foreground underline decoration-current/30 underline-offset-4 transition-colors hover:decoration-current/70"
+                  >
+                    {cleanDisplayText(item.title)}
+                  </Link>
+                  {sourceLabel ? (
+                    <Text type="supporting">{sourceLabel}</Text>
+                  ) : null}
+                </HStack>
+              );
+            })}
+          </VStack>
+        </VStack>
+      ) : null}
     </div>
   );
 }
 
 export function ReaderView({
   article,
+  provenance = null,
   loadError = null,
 }: {
   article: ArticleDetail | null;
+  provenance?: BriefProvenance | null;
   loadError?: string | null;
 }) {
   const [progress, setProgress] = useState(0);
@@ -525,7 +586,11 @@ export function ReaderView({
             </p>
           </div>
         ) : article ? (
-          <ReaderArticle article={article} onProgress={onProgress} />
+          <ReaderArticle
+            article={article}
+            provenance={provenance}
+            onProgress={onProgress}
+          />
         ) : (
           <div className="article-measure w-full px-4 pb-28 pt-16 text-center sm:px-6 md:pb-32">
             <h1 className="article-title mb-3">Article not found</h1>

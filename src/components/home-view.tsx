@@ -3,11 +3,11 @@
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@astryxdesign/core/Button";
 import { Heading } from "@astryxdesign/core/Heading";
-import { VStack } from "@astryxdesign/core/Stack";
+import { HStack, VStack } from "@astryxdesign/core/Stack";
 import { Text } from "@astryxdesign/core/Text";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { collectArticlesNow } from "@/app/actions";
+import { collectArticlesNow, dismissFindAction } from "@/app/actions";
 import { AppChrome } from "@/components/app-chrome";
 import { ArticleRow } from "@/components/article-row";
 import {
@@ -25,12 +25,23 @@ import { cleanDisplayText, hostOf } from "../../shared/text-clean";
 
 type Find = FindSummary;
 
-let homeSearch: Promise<{ added: number; scheduled: boolean }> | null = null;
+type HomeSearchResult = {
+  added: number;
+  scheduled: boolean;
+  async?: boolean;
+};
+
+const HIGHLIGHT_COUNT = 4;
+const HIGHLIGHT_POOL_SIZE = 8;
+const IMAGE_TIEBREAK_BONUS = 0.08;
+const ASYNC_REFRESH_DELAYS_MS = [6_000, 16_000] as const;
+
+let homeSearch: Promise<HomeSearchResult> | null = null;
 const findOpens = new Map<string, Promise<{ added: number }>>();
 
 function requestHomeSearch() {
   if (!homeSearch) {
-    const task = readerApi<{ added: number; scheduled: boolean }>("/api/search", {
+    const task = readerApi<HomeSearchResult>("/api/search", {
       method: "POST",
       body: "{}",
     }).finally(() => {
@@ -41,6 +52,38 @@ function requestHomeSearch() {
     homeSearch = task;
   }
   return homeSearch;
+}
+
+export function selectHighlights<
+  T extends { _id: string; imageUrl?: string; score?: number },
+>(finds: T[], limit = HIGHLIGHT_COUNT): T[] {
+  if (finds.length <= limit) {
+    return finds;
+  }
+  const pool = finds.slice(
+    0,
+    Math.min(finds.length, Math.max(limit, HIGHLIGHT_POOL_SIZE)),
+  );
+  const hasAnyScore = pool.some(
+    (find) => typeof find.score === "number" && Number.isFinite(find.score),
+  );
+  const ranked = pool.map((find, index) => {
+    const base =
+      hasAnyScore && typeof find.score === "number" && Number.isFinite(find.score)
+        ? find.score
+        : hasAnyScore
+          ? -1 - index * 0.05
+          : (pool.length - index) * 0.05;
+    const imageBonus = find.imageUrl ? IMAGE_TIEBREAK_BONUS : 0;
+    return { find, index, composite: base + imageBonus };
+  });
+  ranked.sort((left, right) => {
+    if (right.composite !== left.composite) {
+      return right.composite - left.composite;
+    }
+    return left.index - right.index;
+  });
+  return ranked.slice(0, limit).map((entry) => entry.find);
 }
 
 function requestFindOpen(pendingKey: string) {
@@ -93,7 +136,15 @@ function HighlightCard({
         className="queue-highlight-scrim"
         data-plain={hasImage ? undefined : "true"}
       >
-        <h3 className="queue-highlight-title">{title}</h3>
+        <h3
+          className={
+            hasImage
+              ? "queue-highlight-title"
+              : "queue-highlight-title text-foreground"
+          }
+        >
+          {title}
+        </h3>
       </span>
     </Link>
   );
@@ -118,7 +169,9 @@ export function HomeView({
   const [pending, setPending] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(loadError);
-  const pendingKey = finds
+  const [dismissedIds, setDismissedIds] = useState<string[]>([]);
+  const visibleFinds = finds.filter((find) => !dismissedIds.includes(find._id));
+  const pendingKey = visibleFinds
     .filter((find) => !find.articleId)
     .map((find) => find._id)
     .join("\n");
@@ -126,10 +179,26 @@ export function HomeView({
 
   useEffect(() => {
     let cancelled = false;
+    const refreshTimers: number[] = [];
     void requestHomeSearch()
       .then((result) => {
-        if (!cancelled && result.added > 0) {
+        if (cancelled) {
+          return;
+        }
+        if (result.added > 0) {
           refresh.current();
+          return;
+        }
+        if (result.scheduled && result.async) {
+          for (const delayMs of ASYNC_REFRESH_DELAYS_MS) {
+            refreshTimers.push(
+              window.setTimeout(() => {
+                if (!cancelled) {
+                  refresh.current();
+                }
+              }, delayMs),
+            );
+          }
         }
       })
       .catch((caught: unknown) => {
@@ -143,6 +212,9 @@ export function HomeView({
       });
     return () => {
       cancelled = true;
+      for (const timer of refreshTimers) {
+        window.clearTimeout(timer);
+      }
     };
   }, []);
 
@@ -196,16 +268,39 @@ export function HomeView({
     }
   }
 
-  const highlightCandidates = finds.filter((find) => find.imageUrl);
-  const highlights = (highlightCandidates.length ? highlightCandidates : finds).slice(
-    0,
-    4,
-  );
+  async function onDismissFind(findId: string) {
+    setError(null);
+    setDismissedIds((prev) =>
+      prev.includes(findId) ? prev : [...prev, findId],
+    );
+    try {
+      const result = await dismissFindAction(findId);
+      if ("error" in result) {
+        setDismissedIds((prev) => prev.filter((id) => id !== findId));
+        setError(result.error);
+        return;
+      }
+      router.refresh();
+    } catch (caught) {
+      setDismissedIds((prev) => prev.filter((id) => id !== findId));
+      setError(
+        caught instanceof Error
+          ? caught.message
+          : "Could not dismiss that article.",
+      );
+    }
+  }
+
+  const highlights = selectHighlights(visibleFinds, HIGHLIGHT_COUNT);
   const highlightIds = new Set(highlights.map((find) => find._id));
-  const listFinds = finds.filter((find) => !highlightIds.has(find._id));
+  const listFinds = visibleFinds.filter((find) => !highlightIds.has(find._id));
   const hasArticleItems = Boolean(brief) || listFinds.length > 0;
   const showArticlesSection =
-    hasArticleItems || finds.length === 0 || showFindButton || Boolean(message) || Boolean(error);
+    hasArticleItems ||
+    visibleFinds.length === 0 ||
+    showFindButton ||
+    Boolean(message) ||
+    Boolean(error);
 
   return (
     <AppChrome>
@@ -266,15 +361,27 @@ export function HomeView({
             <SectionHeader
               id="for-you-heading"
               title="For you"
+              href={!showFindButton ? "/briefs" : undefined}
+              actionLabel={!showFindButton ? "All briefs →" : undefined}
               action={
                 showFindButton ? (
-                  <Button
-                    label={pending ? "Finding…" : "Find articles"}
-                    onClick={onCollect}
-                    isLoading={pending}
-                    variant="ghost"
-                    size="sm"
-                  />
+                  <HStack gap={3} vAlign="center">
+                    <Link
+                      href="/briefs"
+                      className="queue-focus rounded-sm text-xs text-muted-foreground transition-colors hover:text-foreground"
+                    >
+                      <Text color="inherit" className="text-xs">
+                        All briefs →
+                      </Text>
+                    </Link>
+                    <Button
+                      label={pending ? "Finding…" : "Find articles"}
+                      onClick={onCollect}
+                      isLoading={pending}
+                      variant="ghost"
+                      size="sm"
+                    />
+                  </HStack>
                 ) : undefined
               }
             />
@@ -312,6 +419,8 @@ export function HomeView({
                 {listFinds.map((find) => (
                   <ArticleRow
                     key={find._id}
+                    findId={find._id}
+                    onDismiss={() => onDismissFind(find._id)}
                     article={{
                       title: find.title,
                       href: find.articleId
@@ -337,7 +446,7 @@ export function HomeView({
             ) : (
               <VStack paddingBlock={6}>
                 <Text color="secondary">
-                  {finds.length > 0
+                  {visibleFinds.length > 0
                     ? "Everything new is highlighted above."
                     : "No new articles yet."}
                 </Text>

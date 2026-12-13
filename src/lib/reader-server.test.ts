@@ -274,7 +274,10 @@ describe("find actions and brief readers", () => {
       await saveFind(client, "find_2", "https://example.com/post"),
     ).toEqual({ id: "article_fetched" });
     expect(extractArticleMock).toHaveBeenCalledWith("https://example.com/post");
-    expect(mutation).toHaveBeenLastCalledWith(api.finds.save, { id: "find_2" });
+    expect(mutation).toHaveBeenLastCalledWith(api.finds.save, {
+      id: "find_2",
+      articleId: "article_fetched",
+    });
 
     mutation.mockResolvedValueOnce({ articleId: null, needsFetch: true });
     expect(await saveFind(client, "find_3")).toEqual({ id: null });

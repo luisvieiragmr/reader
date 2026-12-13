@@ -4,9 +4,9 @@ import { useState } from "react";
 import { Heading } from "@astryxdesign/core/Heading";
 import { HStack, VStack } from "@astryxdesign/core/Stack";
 import { Text } from "@astryxdesign/core/Text";
-import { Bookmark } from "lucide-react";
+import { Bookmark, X } from "lucide-react";
 import Link from "next/link";
-import { saveArticleUrl } from "@/app/actions";
+import { saveArticleUrl, saveFindAction } from "@/app/actions";
 import { imageSlot, resizedImage } from "@/lib/resized-image";
 import {
   cleanDisplayText,
@@ -93,9 +93,13 @@ function SourceMark({ host }: { host?: string }) {
 export function ArticleRow({
   article,
   pending = false,
+  findId,
+  onDismiss,
 }: {
   article: ReadingArticle;
   pending?: boolean;
+  findId?: string;
+  onDismiss?: () => void;
 }) {
   const title = cleanDisplayText(article.title);
   const source = cleanDisplayText(article.source);
@@ -115,7 +119,16 @@ export function ArticleRow({
       return;
     }
     setSaved(true);
-    if (!article.url) {
+    if (findId) {
+      setSaving(true);
+      const result = await saveFindAction(findId, article.url);
+      setSaving(false);
+      if ("error" in result || !result.id) {
+        setSaved(false);
+      }
+      return;
+    }
+    if (!article.url || article.url.startsWith("urn:reader:")) {
       return;
     }
     setSaving(true);
@@ -184,21 +197,34 @@ export function ArticleRow({
           {rowContent}
         </Link>
       )}
-      <button
-        type="button"
-        className="queue-focus queue-chrome-icon mt-0.5"
-        aria-label={saved ? `Saved ${title}` : `Save ${title}`}
-        aria-pressed={saved}
-        data-active={saved || undefined}
-        disabled={pending || saving}
-        onClick={onSave}
-      >
-        <Bookmark
-          className="size-3.5"
-          strokeWidth={1.8}
-          fill={saved ? "currentColor" : "none"}
-        />
-      </button>
+      <HStack gap={1} vAlign="center" className="mt-0.5 shrink-0">
+        <button
+          type="button"
+          className="queue-focus queue-chrome-icon"
+          aria-label={saved ? `Saved ${title}` : `Save ${title}`}
+          aria-pressed={saved}
+          data-active={saved || undefined}
+          disabled={pending || saving}
+          onClick={onSave}
+        >
+          <Bookmark
+            className="size-3.5"
+            strokeWidth={1.8}
+            fill={saved ? "currentColor" : "none"}
+          />
+        </button>
+        {findId && onDismiss && !saved ? (
+          <button
+            type="button"
+            className="queue-focus queue-chrome-icon"
+            aria-label={`Dismiss ${title}`}
+            disabled={pending || saving}
+            onClick={onDismiss}
+          >
+            <X className="size-3.5" strokeWidth={1.8} />
+          </button>
+        ) : null}
+      </HStack>
     </HStack>
   );
 }

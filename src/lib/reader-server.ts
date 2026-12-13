@@ -207,6 +207,7 @@ export async function saveFind(
     const saved = await saveSubmittedArticle(convex, { url: fallbackUrl });
     await convex.mutation(api.finds.save, {
       id: findId as Id<"finds">,
+      articleId: saved.id as Id<"articles">,
     });
     return { id: saved.id };
   }
