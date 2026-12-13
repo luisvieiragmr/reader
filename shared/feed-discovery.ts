@@ -1,0 +1,918 @@
+import { DOMParser, parseHTML } from "linkedom";
+import { normalizeSourceUrl, type SourceKind, type SourceLink } from "./settings";
+import { cleanDisplayText, decodeHtmlEntities } from "./text-clean";
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+export const DEFAULT_FEED_MAX_AGE_DAYS = 14;
+
+export const KNOWN_AGGREGATOR_HOSTS: ReadonlySet<string> = new Set([
+  "news.ycombinator.com",
+  "lobste.rs",
+  "engineeringblogs.xyz",
+  "techmeme.com",
+  "reddit.com",
+  "old.reddit.com",
+  "slashdot.org",
+  "devurls.com",
+  "hckrnews.com",
+  "tldr.tech",
+  "daily.dev",
+  "echojs.com",
+  "brutalist.report",
+]);
+
+const FEED_MIME_PRIORITY: Record<string, number> = {
+  "application/rss+xml": 1,
+  "application/atom+xml": 1,
+  "application/feed+json": 1,
+  "application/rdf+xml": 2,
+  "application/json": 3,
+  "application/xml": 3,
+  "text/xml": 3,
+};
+
+const NON_CONTENT_HOSTS = new Set([
+  "archive.org",
+  "web.archive.org",
+  "ghostarchive.org",
+  "hn.algolia.com",
+  "fonts.googleapis.com",
+  "fonts.gstatic.com",
+]);
+
+const CHROME_ANCESTOR_TAGS = new Set(["NAV", "HEADER", "FOOTER", "ASIDE"]);
+
+export type FeedFormat = "rss" | "atom" | "json";
+
+export type FeedCandidate = {
+  url: string;
+  title: string;
+  excerpt?: string;
+  publishedAt?: number;
+  host: string;
+  sourceUrl: string;
+};
+
+export type ParsedFeed = {
+  format: FeedFormat;
+  items: FeedCandidate[];
+};
+
+export type SourceFetchUpdate = {
+  url: string;
+  kind: SourceKind;
+  feedUrl?: string;
+  lastFetchedAt: number;
+  lastError?: string;
+  itemCount: number;
+};
+
+export type PollSourceFeedsArgs = {
+  sources: SourceLink[];
+  fetcher?: (url: string) => Promise<Response>;
+  now?: number;
+  maxAgeDays?: number;
+  concurrency?: number;
+};
+
+export type PollSourceFeedsResult = {
+  items: FeedCandidate[];
+  sourceUpdates: SourceFetchUpdate[];
+  feedlessSources: SourceLink[];
+};
+
+export function isKnownAggregatorHost(host: string): boolean {
+  const normalized = bareHost(host);
+  return KNOWN_AGGREGATOR_HOSTS.has(normalized);
+}
+
+export function parseFeedDocument(
+  content: string,
+  sourceUrl: string,
+  feedUrl?: string,
+): ParsedFeed | null {
+  const trimmed = content.replace(/^\uFEFF/, "").trim();
+  if (!trimmed) {
+    return null;
+  }
+
+  const baseUrl = feedUrl ?? sourceUrl;
+  const sourceHost = hostFromUrl(sourceUrl);
+
+  if (trimmed.startsWith("{")) {
+    return parseJsonFeed(trimmed, sourceUrl, baseUrl, sourceHost);
+  }
+
+  if (!looksLikeXmlFeed(trimmed)) {
+    return null;
+  }
+
+  return parseXmlFeed(trimmed, sourceUrl, baseUrl);
+}
+
+export function parseFeed(
+  content: string,
+  sourceUrl: string,
+  feedUrl?: string,
+): FeedCandidate[] {
+  return parseFeedDocument(content, sourceUrl, feedUrl)?.items ?? [];
+}
+
+export function discoverFeedLinks(html: string, baseUrl: string): string[] {
+  if (!html || !/<link\b/i.test(html)) {
+    return [];
+  }
+
+  const { document } = parseHTML(html);
+  const scored: Array<{ url: string; priority: number }> = [];
+  const seen = new Set<string>();
+
+  for (const el of Array.from(document.querySelectorAll("link[href]"))) {
+    const rel = (el.getAttribute("rel") ?? "")
+      .toLowerCase()
+      .split(/\s+/)
+      .filter(Boolean);
+    if (!rel.includes("alternate")) {
+      continue;
+    }
+
+    const rawType = (el.getAttribute("type") ?? "")
+      .split(";")[0]
+      .trim()
+      .toLowerCase();
+    const priority = FEED_MIME_PRIORITY[rawType];
+    if (priority === undefined) {
+      continue;
+    }
+
+    const rawHref = (el.getAttribute("href") ?? "").trim();
+    if (!rawHref) {
+      continue;
+    }
+
+    // Avoid oEmbed / generic JSON/XML endpoints that are not feeds.
+    if (priority === 3) {
+      if (/oembed/i.test(rawHref)) {
+        continue;
+      }
+      if (!/(?:rss|atom|feed|json)/i.test(rawHref)) {
+        continue;
+      }
+    }
+
+    const resolved = resolveNormalizedUrl(rawHref, baseUrl);
+    if (!resolved || seen.has(resolved.url)) {
+      continue;
+    }
+    seen.add(resolved.url);
+    scored.push({ url: resolved.url, priority });
+  }
+
+  scored.sort((a, b) => a.priority - b.priority);
+  return scored.map((entry) => entry.url);
+}
+
+export function discoverFeedUrl(html: string, baseUrl: string): string | undefined {
+  return discoverFeedLinks(html, baseUrl)[0];
+}
+
+export function classifySource(args: {
+  url: string;
+  host?: string;
+  html?: string;
+  content?: string;
+  links?: string[];
+}): SourceKind {
+  const host = bareHost(args.host ?? hostFromUrl(args.url));
+  if (args.content && parseFeedDocument(args.content, args.url)) {
+    return "feed";
+  }
+  if (host && isKnownAggregatorHost(host)) {
+    return "aggregator";
+  }
+
+  const extractedLinks = args.links ?? (args.html ? extractMainPageLinks(args.html, args.url) : []);
+  if (extractedLinks.length >= 5) {
+    let externalCount = 0;
+    let totalCount = 0;
+    const externalHosts = new Set<string>();
+    const seenUrls = new Set<string>();
+
+    for (const rawLink of extractedLinks) {
+      const normalized = resolveNormalizedUrl(rawLink, args.url);
+      if (!normalized || NON_CONTENT_HOSTS.has(normalized.host)) {
+        continue;
+      }
+      if (seenUrls.has(normalized.url)) {
+        continue;
+      }
+      seenUrls.add(normalized.url);
+      totalCount += 1;
+      if (normalized.host !== host) {
+        externalCount += 1;
+        externalHosts.add(normalized.host);
+      }
+    }
+
+    if (
+      totalCount >= 5 &&
+      externalCount / totalCount >= 0.6 &&
+      externalHosts.size >= 3
+    ) {
+      return "aggregator";
+    }
+  }
+
+  return "publication";
+}
+
+export async function pollSourceFeeds(
+  args: PollSourceFeedsArgs,
+): Promise<PollSourceFeedsResult> {
+  const now = args.now ?? Date.now();
+  const maxAgeDays = args.maxAgeDays ?? DEFAULT_FEED_MAX_AGE_DAYS;
+  const cutoff = now - maxAgeDays * DAY_MS;
+  const sources = args.sources;
+
+  if (sources.length === 0) {
+    return { items: [], sourceUpdates: [], feedlessSources: [] };
+  }
+
+  const fetcher =
+    args.fetcher ??
+    (await import("../src/lib/fetch-public-article")).fetchPublicArticle;
+
+  const perSourceItems: FeedCandidate[][] = new Array(sources.length);
+  const sourceUpdates: SourceFetchUpdate[] = new Array(sources.length);
+  const feedlessFlags: boolean[] = new Array(sources.length).fill(false);
+  const updatedKinds: Array<SourceKind | undefined> = new Array(sources.length);
+
+  let cursor = 0;
+  const concurrency = Math.max(
+    1,
+    Math.min(args.concurrency ?? 4, sources.length),
+  );
+
+  async function worker() {
+    while (true) {
+      const index = cursor;
+      cursor += 1;
+      if (index >= sources.length) {
+        return;
+      }
+
+      const source = sources[index];
+      const result = await pollSingleSource(source, fetcher, now, cutoff);
+      perSourceItems[index] = result.items;
+      sourceUpdates[index] = result.update;
+      feedlessFlags[index] = result.feedless;
+      updatedKinds[index] = result.update.kind;
+    }
+  }
+
+  await Promise.all(Array.from({ length: concurrency }, () => worker()));
+
+  const items: FeedCandidate[] = [];
+  const seen = new Set<string>();
+  for (const batch of perSourceItems) {
+    for (const item of batch ?? []) {
+      if (seen.has(item.url)) {
+        continue;
+      }
+      seen.add(item.url);
+      items.push(item);
+    }
+  }
+
+  const feedlessSources: SourceLink[] = [];
+  for (let i = 0; i < sources.length; i += 1) {
+    if (feedlessFlags[i]) {
+      const kind = updatedKinds[i] ?? sources[i].kind;
+      feedlessSources.push({
+        ...sources[i],
+        ...(kind ? { kind } : {}),
+      });
+    }
+  }
+
+  return { items, sourceUpdates, feedlessSources };
+}
+
+async function pollSingleSource(
+  source: SourceLink,
+  fetcher: (url: string) => Promise<Response>,
+  now: number,
+  cutoff: number,
+): Promise<{
+  items: FeedCandidate[];
+  update: SourceFetchUpdate;
+  feedless: boolean;
+}> {
+  const defaultKind: SourceKind =
+    source.kind ??
+    (isKnownAggregatorHost(source.host) ? "aggregator" : "publication");
+
+  const primaryUrl = source.feedUrl ?? source.url;
+
+  try {
+    const primaryResponse = await fetcher(primaryUrl);
+    if (!primaryResponse.ok) {
+      // If a cached feedUrl failed, fall back to the source homepage once to re-discover.
+      if (source.feedUrl && source.feedUrl !== source.url) {
+        return await pollHomepageForFeed(
+          source,
+          fetcher,
+          now,
+          cutoff,
+          defaultKind,
+        );
+      }
+      return {
+        items: [],
+        update: {
+          url: source.url,
+          kind: defaultKind,
+          ...(source.feedUrl ? { feedUrl: source.feedUrl } : {}),
+          lastFetchedAt: now,
+          lastError: `HTTP ${primaryResponse.status}`,
+          itemCount: 0,
+        },
+        feedless: true,
+      };
+    }
+
+    const body = await primaryResponse.text();
+    const parsed = parseFeedDocument(body, source.url, primaryUrl);
+    if (parsed) {
+      const recent = filterRecentItems(parsed.items, cutoff);
+      const kind: SourceKind =
+        primaryUrl === source.url && !source.kind
+          ? "feed"
+          : source.kind ?? (isKnownAggregatorHost(source.host) ? "aggregator" : "publication");
+      return {
+        items: recent,
+        update: {
+          url: source.url,
+          kind,
+          feedUrl: primaryUrl,
+          lastFetchedAt: now,
+          itemCount: recent.length,
+        },
+        feedless: false,
+      };
+    }
+
+    // Primary URL was HTML rather than a feed; classify and try to discover a feed.
+    return await handleHtmlSource(source, body, fetcher, now, cutoff);
+  } catch (error) {
+    return {
+      items: [],
+      update: {
+        url: source.url,
+        kind: defaultKind,
+        ...(source.feedUrl ? { feedUrl: source.feedUrl } : {}),
+        lastFetchedAt: now,
+        lastError: error instanceof Error ? error.message : "Failed to fetch source",
+        itemCount: 0,
+      },
+      feedless: true,
+    };
+  }
+}
+
+async function pollHomepageForFeed(
+  source: SourceLink,
+  fetcher: (url: string) => Promise<Response>,
+  now: number,
+  cutoff: number,
+  defaultKind: SourceKind,
+): Promise<{
+  items: FeedCandidate[];
+  update: SourceFetchUpdate;
+  feedless: boolean;
+}> {
+  const homeResponse = await fetcher(source.url);
+  if (!homeResponse.ok) {
+    return {
+      items: [],
+      update: {
+        url: source.url,
+        kind: defaultKind,
+        lastFetchedAt: now,
+        lastError: `HTTP ${homeResponse.status}`,
+        itemCount: 0,
+      },
+      feedless: true,
+    };
+  }
+  const html = await homeResponse.text();
+  const directFeed = parseFeedDocument(html, source.url, source.url);
+  if (directFeed) {
+    const recent = filterRecentItems(directFeed.items, cutoff);
+    return {
+      items: recent,
+      update: {
+        url: source.url,
+        kind: source.kind ?? "feed",
+        feedUrl: source.url,
+        lastFetchedAt: now,
+        itemCount: recent.length,
+      },
+      feedless: false,
+    };
+  }
+  return await handleHtmlSource(source, html, fetcher, now, cutoff);
+}
+
+async function handleHtmlSource(
+  source: SourceLink,
+  html: string,
+  fetcher: (url: string) => Promise<Response>,
+  now: number,
+  cutoff: number,
+): Promise<{
+  items: FeedCandidate[];
+  update: SourceFetchUpdate;
+  feedless: boolean;
+}> {
+  const kind = classifySource({
+    url: source.url,
+    host: source.host,
+    html,
+  });
+  const discoveredFeeds = discoverFeedLinks(html, source.url);
+
+  for (const feedUrl of discoveredFeeds.slice(0, 2)) {
+    if (feedUrl === source.url) {
+      continue;
+    }
+    try {
+      const feedResponse = await fetcher(feedUrl);
+      if (!feedResponse.ok) {
+        continue;
+      }
+      const feedText = await feedResponse.text();
+      const parsed = parseFeedDocument(feedText, source.url, feedUrl);
+      if (!parsed) {
+        continue;
+      }
+      const recent = filterRecentItems(parsed.items, cutoff);
+      return {
+        items: recent,
+        update: {
+          url: source.url,
+          kind,
+          feedUrl,
+          lastFetchedAt: now,
+          itemCount: recent.length,
+        },
+        feedless: false,
+      };
+    } catch {
+      // Try next discovered feed candidate if present.
+    }
+  }
+
+  return {
+    items: [],
+    update: {
+      url: source.url,
+      kind,
+      ...(discoveredFeeds[0] ? { feedUrl: discoveredFeeds[0] } : {}),
+      lastFetchedAt: now,
+      itemCount: 0,
+    },
+    feedless: true,
+  };
+}
+
+function filterRecentItems(
+  items: FeedCandidate[],
+  cutoff: number,
+): FeedCandidate[] {
+  return items.filter(
+    (item) => item.publishedAt === undefined || item.publishedAt >= cutoff,
+  );
+}
+
+function looksLikeXmlFeed(content: string): boolean {
+  const head = content.slice(0, 2000);
+  if (/^\s*<!doctype\s+html\b/i.test(head) || /^\s*<html[\s>]/i.test(head)) {
+    return false;
+  }
+  return /<(?:rss|feed|rdf:rdf)(?:[\s>]|$)/i.test(head);
+}
+
+function parseJsonFeed(
+  content: string,
+  sourceUrl: string,
+  baseUrl: string,
+  sourceHost: string,
+): ParsedFeed | null {
+  let data: unknown;
+  try {
+    data = JSON.parse(content);
+  } catch {
+    return null;
+  }
+
+  if (!data || typeof data !== "object") {
+    return null;
+  }
+  const record = data as Record<string, unknown>;
+  if (!Array.isArray(record.items)) {
+    return null;
+  }
+  const version = typeof record.version === "string" ? record.version : "";
+  const isJsonFeed =
+    version.includes("jsonfeed.org") || typeof record.title === "string";
+  if (!isJsonFeed) {
+    return null;
+  }
+
+  const preferExternal = isKnownAggregatorHost(sourceHost);
+  const items: FeedCandidate[] = [];
+  const seen = new Set<string>();
+
+  for (const rawItem of record.items) {
+    if (!rawItem || typeof rawItem !== "object") {
+      continue;
+    }
+    const item = rawItem as Record<string, unknown>;
+    const rawUrl = preferExternal
+      ? stringOrUndefined(item.external_url) ?? stringOrUndefined(item.url)
+      : stringOrUndefined(item.url) ?? stringOrUndefined(item.external_url);
+    if (!rawUrl) {
+      continue;
+    }
+    const normalized = resolveNormalizedUrl(rawUrl, baseUrl);
+    if (!normalized || seen.has(normalized.url)) {
+      continue;
+    }
+    seen.add(normalized.url);
+
+    const rawTitle = stringOrUndefined(item.title);
+    const rawExcerpt =
+      stringOrUndefined(item.summary) ??
+      stringOrUndefined(item.content_text) ??
+      stringOrUndefined(item.content_html);
+    const excerpt = cleanFeedExcerpt(rawExcerpt);
+    const title =
+      cleanFeedTitle(rawTitle) ||
+      (excerpt ? excerpt.slice(0, 120) : "") ||
+      titleFromSlug(normalized.url);
+
+    const publishedAt = parseFeedDate(
+      stringOrUndefined(item.date_published) ??
+        stringOrUndefined(item.date_modified),
+    );
+
+    items.push({
+      url: normalized.url,
+      host: normalized.host,
+      title,
+      sourceUrl,
+      ...(excerpt ? { excerpt } : {}),
+      ...(publishedAt !== undefined ? { publishedAt } : {}),
+    });
+  }
+
+  return { format: "json", items };
+}
+
+type XmlElementLike = {
+  tagName: string;
+  textContent: string | null;
+  children: ArrayLike<XmlElementLike>;
+  getAttribute(name: string): string | null;
+};
+
+type XmlDocumentLike = {
+  documentElement: XmlElementLike | null;
+  querySelectorAll(selector: string): ArrayLike<XmlElementLike>;
+};
+
+function parseXmlFeed(
+  content: string,
+  sourceUrl: string,
+  baseUrl: string,
+): ParsedFeed | null {
+  let doc: XmlDocumentLike;
+  try {
+    doc = new DOMParser().parseFromString(content, "text/xml") as unknown as XmlDocumentLike;
+  } catch {
+    return null;
+  }
+
+  const rootTag = doc.documentElement?.tagName?.toLowerCase() ?? "";
+  const isAtom =
+    rootTag === "feed" ||
+    (rootTag === "" &&
+      doc.querySelectorAll("entry").length > 0 &&
+      doc.querySelectorAll("item").length === 0);
+
+  if (isAtom) {
+    return {
+      format: "atom",
+      items: parseAtomEntries(doc, sourceUrl, baseUrl),
+    };
+  }
+
+  const isRss =
+    rootTag === "rss" ||
+    rootTag === "rdf:rdf" ||
+    doc.querySelectorAll("item").length > 0;
+  if (!isRss) {
+    return null;
+  }
+
+  return {
+    format: "rss",
+    items: parseRssItems(doc, sourceUrl, baseUrl),
+  };
+}
+
+function parseRssItems(
+  doc: XmlDocumentLike,
+  sourceUrl: string,
+  baseUrl: string,
+): FeedCandidate[] {
+  const items: FeedCandidate[] = [];
+  const seen = new Set<string>();
+
+  for (const item of Array.from(doc.querySelectorAll("item"))) {
+    const rawLink =
+      childText(item, ["link"]) ||
+      rssPermalinkGuid(item);
+    if (!rawLink) {
+      continue;
+    }
+    const normalized = resolveNormalizedUrl(rawLink, baseUrl);
+    if (!normalized || seen.has(normalized.url)) {
+      continue;
+    }
+    seen.add(normalized.url);
+
+    const title =
+      cleanFeedTitle(childText(item, ["title"])) ||
+      titleFromSlug(normalized.url);
+    const excerpt = cleanFeedExcerpt(
+      childText(item, ["description", "summary", "content:encoded", "encoded"]),
+    );
+    const publishedAt = parseFeedDate(
+      childText(item, ["pubdate", "dc:date", "date", "published", "updated"]),
+    );
+
+    items.push({
+      url: normalized.url,
+      host: normalized.host,
+      title,
+      sourceUrl,
+      ...(excerpt ? { excerpt } : {}),
+      ...(publishedAt !== undefined ? { publishedAt } : {}),
+    });
+  }
+
+  return items;
+}
+
+function parseAtomEntries(
+  doc: XmlDocumentLike,
+  sourceUrl: string,
+  baseUrl: string,
+): FeedCandidate[] {
+  const items: FeedCandidate[] = [];
+  const seen = new Set<string>();
+
+  for (const entry of Array.from(doc.querySelectorAll("entry"))) {
+    const rawLink = pickAtomLink(entry);
+    if (!rawLink) {
+      continue;
+    }
+    const normalized = resolveNormalizedUrl(rawLink, baseUrl);
+    if (!normalized || seen.has(normalized.url)) {
+      continue;
+    }
+    seen.add(normalized.url);
+
+    const title =
+      cleanFeedTitle(childText(entry, ["title"])) ||
+      titleFromSlug(normalized.url);
+    const excerpt = cleanFeedExcerpt(
+      childText(entry, ["summary", "content"]),
+    );
+    const publishedAt = parseFeedDate(
+      childText(entry, ["published", "updated", "dc:date"]),
+    );
+
+    items.push({
+      url: normalized.url,
+      host: normalized.host,
+      title,
+      sourceUrl,
+      ...(excerpt ? { excerpt } : {}),
+      ...(publishedAt !== undefined ? { publishedAt } : {}),
+    });
+  }
+
+  return items;
+}
+
+function pickAtomLink(entry: XmlElementLike): string | undefined {
+  const links = Array.from(entry.children).filter(
+    (child) => child.tagName.toLowerCase() === "link",
+  );
+  let fallback: string | undefined;
+
+  for (const link of links) {
+    const href = (link.getAttribute("href") ?? "").trim();
+    if (!href) {
+      continue;
+    }
+    const rel = (link.getAttribute("rel") ?? "").trim().toLowerCase();
+    const type = (link.getAttribute("type") ?? "").trim().toLowerCase();
+
+    if (rel === "" || rel === "alternate") {
+      if (!type || type.includes("html")) {
+        return href;
+      }
+      fallback ??= href;
+    } else if (
+      !fallback &&
+      rel !== "self" &&
+      rel !== "replies" &&
+      rel !== "hub" &&
+      rel !== "enclosure" &&
+      rel !== "edit"
+    ) {
+      fallback = href;
+    }
+  }
+
+  if (fallback) {
+    return fallback;
+  }
+
+  const id = childText(entry, ["id"]);
+  if (id && /^https?:\/\//i.test(id)) {
+    return id;
+  }
+  return undefined;
+}
+
+function rssPermalinkGuid(item: XmlElementLike): string | undefined {
+  for (const child of Array.from(item.children)) {
+    if (child.tagName.toLowerCase() !== "guid") {
+      continue;
+    }
+    const isPermaLink = (child.getAttribute("isPermaLink") ?? "").toLowerCase();
+    if (isPermaLink === "false") {
+      continue;
+    }
+    const value = (child.textContent ?? "").trim();
+    if (/^https?:\/\//i.test(value)) {
+      return value;
+    }
+  }
+  return undefined;
+}
+
+function childText(parent: XmlElementLike, tagNames: string[]): string | undefined {
+  const children = Array.from(parent.children);
+  for (const target of tagNames) {
+    for (const child of children) {
+      if (child.tagName.toLowerCase() === target) {
+        const text = (child.textContent ?? "").trim();
+        if (text) {
+          return text;
+        }
+      }
+    }
+  }
+  return undefined;
+}
+
+function extractMainPageLinks(html: string, baseUrl: string): string[] {
+  const { document } = parseHTML(html);
+  const mainContainer = document.querySelector("main, [role='main'], article");
+  const primaryAnchors = mainContainer
+    ? Array.from(mainContainer.querySelectorAll("a[href]"))
+    : [];
+
+  const anchors =
+    primaryAnchors.length >= 5
+      ? primaryAnchors
+      : Array.from(document.querySelectorAll("a[href]")).filter(
+          (anchor) => !hasChromeAncestor(anchor),
+        );
+
+  const links: string[] = [];
+  for (const anchor of anchors) {
+    const href = (anchor.getAttribute("href") ?? "").trim();
+    if (
+      !href ||
+      href.startsWith("#") ||
+      href.startsWith("mailto:") ||
+      href.startsWith("javascript:")
+    ) {
+      continue;
+    }
+    const resolved = resolveNormalizedUrl(href, baseUrl);
+    if (!resolved) {
+      continue;
+    }
+    // Skip bare homepages on the same host when measuring content links.
+    const parsed = new URL(resolved.url);
+    const sameHost = resolved.host === hostFromUrl(baseUrl);
+    if (sameHost && (parsed.pathname === "/" || parsed.pathname === "")) {
+      continue;
+    }
+    links.push(resolved.url);
+  }
+  return links;
+}
+
+function hasChromeAncestor(el: Element): boolean {
+  let parent = el.parentElement;
+  while (parent) {
+    if (CHROME_ANCESTOR_TAGS.has(parent.tagName.toUpperCase())) {
+      return true;
+    }
+    parent = parent.parentElement;
+  }
+  return false;
+}
+
+function resolveNormalizedUrl(
+  rawUrl: string,
+  baseUrl: string,
+): SourceLink | null {
+  try {
+    const resolved = new URL(rawUrl.trim(), baseUrl).toString();
+    const normalized = normalizeSourceUrl(resolved);
+    return normalized.ok ? normalized.source : null;
+  } catch {
+    return null;
+  }
+}
+
+function parseFeedDate(raw: string | undefined): number | undefined {
+  if (!raw) {
+    return undefined;
+  }
+  const timestamp = Date.parse(raw.trim());
+  return Number.isFinite(timestamp) ? timestamp : undefined;
+}
+
+function cleanFeedTitle(raw: string | undefined): string {
+  if (!raw) {
+    return "";
+  }
+  const stripped = raw.replace(/<[^>]+>/g, " ");
+  return cleanDisplayText(stripped);
+}
+
+function cleanFeedExcerpt(raw: string | undefined): string | undefined {
+  if (!raw) {
+    return undefined;
+  }
+  const withoutBlocks = raw
+    .replace(/<script[\s\S]*?<\/script>/gi, " ")
+    .replace(/<style[\s\S]*?<\/style>/gi, " ");
+  const stripped = decodeHtmlEntities(withoutBlocks)
+    .replace(/<[^>]+>/g, " ");
+  const flat = cleanDisplayText(stripped);
+  if (!flat) {
+    return undefined;
+  }
+  if (flat.length <= 240) {
+    return flat;
+  }
+  return `${flat.slice(0, 237).trimEnd()}…`;
+}
+
+function titleFromSlug(url: string): string {
+  const segment = new URL(url).pathname.split("/").filter(Boolean).at(-1) ?? "";
+  return (
+    decodeURIComponent(segment)
+      .replace(/\.[a-z0-9]+$/i, "")
+      .replace(/[-_]+/g, " ")
+      .trim() || hostFromUrl(url)
+  );
+}
+
+function hostFromUrl(url: string): string {
+  try {
+    return bareHost(new URL(url).hostname);
+  } catch {
+    return "";
+  }
+}
+
+function bareHost(host: string): string {
+  return host.toLowerCase().replace(/^www\./, "");
+}
+
+function stringOrUndefined(value: unknown): string | undefined {
+  return typeof value === "string" && value.trim() ? value.trim() : undefined;
+}

@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { expect, test } from "vitest";
-import { extractArticleFromHtml } from "./extract-article";
+import { extractArticle, extractArticleFromHtml } from "./extract-article";
 
 const PROSE =
   "Modern software systems depend on careful observability, disciplined architecture, and clear empirical feedback loops that let teams verify changes quickly without sacrificing reliability or long-term maintainability across distributed services.";
@@ -147,5 +147,17 @@ test("promotes lazy data attributes, leading noscript images, and drops placehol
   );
   expect(article.bodyHtml).toContain(
     "![Lazy photo](https://example.com/imgs/lazy-photo.jpg)",
+  );
+});
+
+test("extractArticle uses SSRF-safe fetchPublicArticle by default and rejects private/local URLs", async () => {
+  await expect(extractArticle("http://127.0.0.1/secret")).rejects.toThrow(
+    "Use a public HTTP or HTTPS article URL.",
+  );
+  await expect(extractArticle("http://localhost/admin")).rejects.toThrow(
+    "Use a public HTTP or HTTPS article URL.",
+  );
+  await expect(extractArticle("http://169.254.169.254/latest/meta-data")).rejects.toThrow(
+    "Use a public HTTP or HTTPS article URL.",
   );
 });

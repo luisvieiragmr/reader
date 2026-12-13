@@ -199,7 +199,7 @@ test("a written brief stays out of Saved and closes its window", async () => {
   });
   expect(stored).toMatchObject({
     origin: "brief",
-    url: "urn:reader:brief:2026-11-14",
+    url: `urn:reader:brief:2026-11-14-${claimedAt}`,
     source: "Brief",
     bodyHtml: brief.body,
   });
@@ -216,7 +216,11 @@ test("a written brief stays out of Saved and closes its window", async () => {
   expect((await signals(t)).map((row) => row.articleId)).toEqual([nextId]);
 
   await t.run(async (ctx) => {
-    const fields = { url: "urn:reader:brief:2026-11-14", ...brief, bodyHtml: brief.body };
+    const fields = {
+      url: `urn:reader:brief:2026-11-14-${claimedAt}`,
+      ...brief,
+      bodyHtml: brief.body,
+    };
     await upsertArticle(ctx, userId, fields, "brief");
     await upsertArticle(ctx, userId, fields, "found");
   });
@@ -266,7 +270,7 @@ test("a failed run retries in an hour, then waits a day", async () => {
   expect(runs.map((row) => row.status)).toEqual(["failed", "failed"]);
 });
 
-test("a skipped run goes idle until the next save or read", async () => {
+test("a skipped run goes idle and wakes immediately when 2+ distinct articles exist in lookback", async () => {
   const { t, user } = setup();
   await user.mutation(api.articles.save, saved(1));
   const claimedAt = T0 + DAY;
@@ -279,14 +283,316 @@ test("a skipped run goes idle until the next save or read", async () => {
     researchFrom: T0,
   });
 
-  vi.setSystemTime(claimedAt + 3 * DAY);
+  const wakeAt = claimedAt + 3 * DAY;
+  vi.setSystemTime(wakeAt);
   await t.mutation(internal.research.claimDue, {});
   expect(await activity(t)).toMatchObject({ idle: true, windowStart: claimedAt });
 
+  // Saving a 2nd distinct article while saved(1) is still within the 7d lookback arms immediately.
   await user.mutation(api.articles.save, saved(2));
   expect(await activity(t)).toMatchObject({
     idle: false,
-    researchDueAt: near(claimedAt + 4 * DAY),
+    researchDueAt: near(wakeAt),
     researchFrom: T0,
   });
+});
+
+test("an idle user with fewer than 2 distinct recent articles waits 24h on wakeup", async () => {
+  const { t, user } = setup();
+  await user.mutation(api.articles.save, saved(1));
+  const claimedAt = T0 + DAY;
+  const run = await claim(t, claimedAt);
+  await t.mutation(internal.research.complete, { ...run, status: "skipped" });
+
+  // 10 days later, saved(1) is outside the 7d lookback; saving saved(2) gives only 1 recent article.
+  const wakeAt = claimedAt + 10 * DAY;
+  vi.setSystemTime(wakeAt);
+  await user.mutation(api.articles.save, saved(2));
+  expect(await activity(t)).toMatchObject({
+    idle: false,
+    researchDueAt: near(wakeAt + DAY),
+  });
+});
+
+test("two briefs written on the same UTC day have unique URLs and never overwrite each other", async () => {
+  const { t, user } = setup();
+  await user.mutation(api.articles.save, saved(1));
+  await user.mutation(api.articles.save, saved(2));
+
+  const firstAt = T0 + DAY;
+  const firstRun = await claim(t, firstAt);
+  const firstId = await t.mutation(internal.research.complete, {
+    ...firstRun,
+    status: "done",
+    subject: "First morning brief",
+    supportIds: [],
+    article: { ...brief, title: "Morning Brief" },
+  });
+
+  vi.setSystemTime(firstAt + HOUR);
+  await user.mutation(api.articles.save, saved(3));
+  await user.mutation(api.articles.save, saved(4));
+  await t.run(async (ctx) => {
+    const act = await ctx.db
+      .query("activity")
+      .withIndex("by_user", (q) => q.eq("userId", userId))
+      .unique();
+    await ctx.db.patch("activity", act!._id, { researchDueAt: firstAt + 2 * HOUR });
+  });
+
+  const secondAt = firstAt + 2 * HOUR;
+  const secondRun = await claim(t, secondAt);
+  const secondId = await t.mutation(internal.research.complete, {
+    ...secondRun,
+    status: "done",
+    subject: "Second afternoon brief",
+    supportIds: [],
+    article: { ...brief, title: "Afternoon Brief" },
+  });
+
+  expect(firstId).not.toBe(secondId);
+  const briefs = await user.query(api.articles.listBriefs, {});
+  expect(briefs.map((b) => b.title)).toEqual(["Afternoon Brief", "Morning Brief"]);
+  expect(briefs[0]?.url).not.toBe(briefs[1]?.url);
+});
+
+test("respects briefsEnabled / enabled preferences while preserving default when no preferences row exists", async () => {
+  const { t, user } = setup();
+  await user.mutation(api.articles.save, saved(1));
+  await user.mutation(api.articles.save, saved(2));
+
+  // Turn discovery/briefs off via settings.
+  await user.mutation(api.settings.save, {
+    topics: ["AI"],
+    enabled: false,
+    urls: [],
+  });
+
+  vi.setSystemTime(T0 + DAY);
+  await t.mutation(internal.research.claimDue, {});
+  const scheduledAfterDisabled = await t.run(async (ctx) =>
+    ctx.db.system.query("_scheduled_functions").take(10),
+  );
+  expect(
+    scheduledAfterDisabled.filter((job) => job.name.includes("researchAction")),
+  ).toHaveLength(0);
+  expect(await activity(t)).toMatchObject({ idle: true, claimedAt: null });
+
+  // Turning briefsEnabled: true while enabled: false allows briefs!
+  await user.mutation(api.settings.save, {
+    topics: ["AI"],
+    enabled: false,
+    briefsEnabled: true,
+    urls: [],
+  });
+  await user.mutation(api.articles.save, saved(3));
+  const run = await claim(t, T0 + DAY + HOUR);
+  const ctxEnabled = await t.query(internal.research.prepareContext, run);
+  expect(ctxEnabled?.disabled).toBe(false);
+  expect(ctxEnabled?.topics).toEqual(["AI"]);
+
+  // Disabling briefsEnabled mid-flight causes prepare -> [] and prepareContext -> disabled: true.
+  await user.mutation(api.settings.save, {
+    topics: ["AI"],
+    enabled: true,
+    briefsEnabled: false,
+    urls: [],
+  });
+  expect(await t.query(internal.research.prepare, run)).toEqual([]);
+  expect(await t.query(internal.research.prepareContext, run)).toEqual({
+    signals: [],
+    recentSubjects: [],
+    topics: ["AI"],
+    disabled: true,
+  });
+});
+
+test("prepareContext returns enriched signals, last 10 done subjects, and user topics", async () => {
+  const { t, user } = setup();
+  await user.mutation(api.settings.save, {
+    topics: ["Compilers", "Rust"],
+    enabled: true,
+    urls: [],
+  });
+  const savedId = await user.mutation(api.articles.save, {
+    ...saved(1),
+    source: "lobste.rs",
+    excerpt: "Deep dive on SSA",
+  });
+  const foundId = await insertArticle(t, 2, "found");
+  await user.mutation(api.engagement.record, {
+    articleId: foundId,
+    opened: true,
+    dwellMs: 120_000,
+    maxProgress: 100,
+  });
+
+  // Insert 12 done runs plus skipped/failed runs to verify only last 10 done subjects return.
+  await t.run(async (ctx) => {
+    for (let i = 1; i <= 12; i += 1) {
+      await ctx.db.insert("researchRuns", {
+        userId,
+        from: T0 - i * DAY,
+        to: T0 - (i - 1) * DAY,
+        status: "done",
+        subject: `Subject ${i}`,
+      });
+    }
+    await ctx.db.insert("researchRuns", {
+      userId,
+      from: T0,
+      to: T0 + 1,
+      status: "skipped",
+    });
+    await ctx.db.insert("researchRuns", {
+      userId,
+      from: T0,
+      to: T0 + 2,
+      status: "failed",
+      error: "boom",
+    });
+  });
+
+  const run = await claim(t, T0 + DAY);
+  const context = await t.query(internal.research.prepareContext, run);
+  expect(context).not.toBeNull();
+  expect(context?.disabled).toBe(false);
+  expect(context?.topics).toEqual(["Compilers", "Rust"]);
+  expect(context?.recentSubjects).toHaveLength(10);
+  expect(context?.recentSubjects[0]).toBe("Subject 12");
+  expect(context?.recentSubjects[9]).toBe("Subject 3");
+  expect(context?.signals).toMatchObject([
+    {
+      articleId: savedId,
+      title: "Article 1",
+      url: "https://example.com/1",
+      source: "lobste.rs",
+      excerpt: "Deep dive on SSA",
+      kind: "save",
+    },
+    {
+      articleId: foundId,
+      title: "Article 2",
+      url: "https://example.com/2",
+      kind: "finish",
+    },
+  ]);
+  expect(await t.query(internal.research.prepareContext, { ...run, to: 1 })).toBeNull();
+});
+
+test("briefProvenance returns hydrated support articles for owner and refuses others", async () => {
+  const { t, user } = setup();
+  const other = t.withIdentity({
+    issuer,
+    subject: "other",
+    tokenIdentifier: `${issuer}|other`,
+  });
+  const supportA = await user.mutation(api.articles.save, {
+    ...saved(1),
+    source: "simonwillison.net",
+  });
+  const supportB = await user.mutation(api.articles.save, saved(2));
+
+  const run = await claim(t, T0 + DAY);
+  const briefId = (await t.mutation(internal.research.complete, {
+    ...run,
+    status: "done",
+    subject: "SQLite vector search in production",
+    supportIds: [supportA, supportB],
+    article: brief,
+  })) as Id<"articles">;
+
+  const provenance = await user.query(api.research.briefProvenance, {
+    articleId: briefId,
+  });
+  expect(provenance).toEqual({
+    subject: "SQLite vector search in production",
+    supportArticles: [
+      {
+        _id: supportA,
+        title: "Article 1",
+        url: "https://example.com/1",
+        source: "simonwillison.net",
+      },
+      {
+        _id: supportB,
+        title: "Article 2",
+        url: "https://example.com/2",
+      },
+    ],
+  });
+
+  expect(
+    await other.query(api.research.briefProvenance, { articleId: briefId }),
+  ).toBeNull();
+  expect(
+    await user.query(api.research.briefProvenance, { articleId: supportA }),
+  ).toBeNull();
+  await expect(
+    t.query(api.research.briefProvenance, { articleId: briefId }),
+  ).rejects.toThrow("Not authenticated");
+});
+
+test("skipped runs clean up expired signals and cleanup schedules continuation past CLEANUP_LIMIT", async () => {
+  const { t, user } = setup();
+  const art1 = await user.mutation(api.articles.save, saved(1));
+  const art2 = await insertArticle(t, 2, "found");
+
+  // Insert one signal older than 7d lookback and one recent signal.
+  const skippedAt = T0 + 10 * DAY;
+  await t.run(async (ctx) => {
+    await ctx.db.insert("signals", {
+      userId,
+      windowStart: skippedAt - 2 * DAY,
+      articleId: art2,
+      saved: false,
+      opens: 1,
+      dwellMs: 1000,
+      maxProgress: 5,
+      updatedAt: skippedAt - 2 * DAY,
+    });
+  });
+
+  const run = await claim(t, skippedAt);
+  await t.mutation(internal.research.complete, { ...run, status: "skipped" });
+
+  // art1 signal at T0 (10 days old) was deleted; art2 signal (2 days old) remains.
+  const remaining = await signals(t);
+  expect(remaining.map((r) => r.articleId)).toEqual([art2]);
+
+  // Test continuation scheduling when > 500 signals need cleanup.
+  await t.run(async (ctx) => {
+    for (let i = 0; i < 505; i += 1) {
+      await ctx.db.insert("signals", {
+        userId,
+        windowStart: i,
+        articleId: art1,
+        saved: true,
+        opens: 0,
+        dwellMs: 0,
+        maxProgress: 0,
+        updatedAt: i,
+      });
+    }
+  });
+  const deletedFirstBatch = await t.mutation(
+    internal.research.cleanupSignalsBefore,
+    { userId, before: 1000 },
+  );
+  expect(deletedFirstBatch).toBe(500);
+
+  const scheduled = await t.run(async (ctx) =>
+    ctx.db.system.query("_scheduled_functions").take(20),
+  );
+  const continuations = scheduled.filter((job) =>
+    job.name.includes("cleanupSignalsBefore"),
+  );
+  expect(continuations).toHaveLength(1);
+  expect(continuations[0]?.args[0]).toEqual({ userId, before: 1000 });
+
+  const deletedSecondBatch = await t.mutation(
+    internal.research.cleanupSignalsBefore,
+    { userId, before: 1000 },
+  );
+  expect(deletedSecondBatch).toBe(5);
 });

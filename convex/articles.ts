@@ -170,6 +170,30 @@ export async function saveArticleForUser(
   return id;
 }
 
+export async function promoteArticleToSaved(
+  ctx: MutationCtx,
+  userId: string,
+  articleId: Id<"articles">,
+): Promise<Id<"articles"> | null> {
+  const article = await ctx.db.get("articles", articleId);
+  if (!article || article.userId !== userId) {
+    return null;
+  }
+  if (article.origin !== "saved") {
+    await ctx.db.patch("articles", article._id, { origin: "saved" });
+  }
+  await recordSignal(ctx, {
+    userId,
+    articleId: article._id,
+    saved: true,
+    opens: 0,
+    dwellMs: 0,
+    maxProgress: 0,
+    now: Date.now(),
+  });
+  return article._id;
+}
+
 export const save = mutation({
   args: saveFields,
   returns: v.id("articles"),
@@ -190,5 +214,21 @@ export const latestBrief = query({
       .order("desc")
       .take(1);
     return brief ? toSummary(brief) : null;
+  },
+});
+
+export const listBriefs = query({
+  args: {},
+  returns: v.array(articleSummary),
+  handler: async (ctx) => {
+    const userId = await requireUserId(ctx);
+    const rows = await ctx.db
+      .query("articles")
+      .withIndex("by_user_and_origin", (q) =>
+        q.eq("userId", userId).eq("origin", "brief"),
+      )
+      .order("desc")
+      .take(20);
+    return rows.map(toSummary);
   },
 });

@@ -72,3 +72,110 @@ test("short topics do not match inside unrelated words", () => {
   );
   expect(matchesTopics("Node.js and Next.js", ["Node.js", "Next.js"])).toBe(true);
 });
+
+test("direct publication article search results keep same-host article URLs instead of cited outbound links", () => {
+  const links = collectArticleLinks({
+    sourceHosts: ["simonwillison.net", "stripe.com", "overreacted.io"],
+    topics: ["AI", "TypeScript", "SQLite", "React"],
+    pages: [
+      {
+        url: "https://simonwillison.net/2026/Dec/10/sqlite-ai-embeddings/",
+        title: "Using SQLite for Local AI Embeddings",
+        highlights: ["How to build fast hybrid search with SQLite and local AI models."],
+        links: [
+          "https://github.com/asg017/sqlite-vec",
+          "https://sqlite.org/fts5.html",
+        ],
+        publishedAt: 1796900000000,
+      },
+      {
+        url: "https://overreacted.io/a-chain-reaction/",
+        title: "A Chain Reaction in React",
+        highlights: ["Tracing state transitions through React components."],
+        links: ["https://react.dev/learn/render-and-commit"],
+      },
+    ],
+  });
+
+  expect(links).toEqual([
+    {
+      url: "https://simonwillison.net/2026/Dec/10/sqlite-ai-embeddings/",
+      host: "simonwillison.net",
+      title: "Using SQLite for Local AI Embeddings",
+      excerpt: "How to build fast hybrid search with SQLite and local AI models.",
+      publishedAt: 1796900000000,
+    },
+    {
+      url: "https://overreacted.io/a-chain-reaction/",
+      host: "overreacted.io",
+      title: "A Chain Reaction in React",
+      excerpt: "Tracing state transitions through React components.",
+    },
+  ]);
+});
+
+test("direct publication listing pages keep same-host article links and skip index/tag/external links", () => {
+  const links = collectArticleLinks({
+    sourceHosts: ["stripe.com", "simonwillison.net"],
+    sourceKinds: {
+      "stripe.com": "publication",
+      "simonwillison.net": "publication",
+    },
+    topics: ["TypeScript", "AI", "API"],
+    pages: [
+      {
+        url: "https://stripe.com/blog",
+        title: "Stripe Blog",
+        highlights: [
+          "Designing resilient payment API versions at scale",
+          "Migrating our dashboard to TypeScript strict mode",
+          "How we redesigned office cafeterias",
+        ],
+        links: [
+          "https://stripe.com/blog",
+          "https://stripe.com/blog/",
+          "https://stripe.com/tags/engineering",
+          "https://stripe.com/about",
+          "https://stripe.com/blog/designing-resilient-payment-api-versions",
+          "https://stripe.com/blog/migrating-dashboard-typescript-strict-mode",
+          "https://stripe.com/blog/how-we-redesigned-office-cafeterias",
+          "https://external-partner.example.com/blog/ai-partner-announcement",
+        ],
+      },
+    ],
+  });
+
+  expect(links.map((link) => link.url)).toEqual([
+    "https://stripe.com/blog/designing-resilient-payment-api-versions",
+    "https://stripe.com/blog/migrating-dashboard-typescript-strict-mode",
+  ]);
+  expect(links[0]?.host).toBe("stripe.com");
+  expect(links[1]?.title).toMatch(/TypeScript/i);
+});
+
+test("custom source marked as aggregator via sourceKinds keeps outbound extraction behavior", () => {
+  const links = collectArticleLinks({
+    sourceHosts: ["curated.example.org"],
+    sourceKinds: { "curated.example.org": "aggregator" },
+    topics: ["Rust"],
+    pages: [
+      {
+        url: "https://curated.example.org/",
+        title: "Curated Links",
+        highlights: ["Async Rust cancellation patterns (systems.dev)"],
+        links: [
+          "https://curated.example.org/posts/editorial-note",
+          "https://systems.dev/2026/async-rust-cancellation-patterns",
+        ],
+      },
+    ],
+  });
+
+  expect(links).toEqual([
+    {
+      url: "https://systems.dev/2026/async-rust-cancellation-patterns",
+      host: "systems.dev",
+      title: "Async Rust cancellation patterns",
+    },
+  ]);
+});

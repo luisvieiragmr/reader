@@ -1,7 +1,7 @@
 import { v } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
-import { internalMutation, internalQuery } from "./_generated/server";
+import { internalMutation, internalQuery, query } from "./_generated/server";
 import { internal } from "./_generated/api";
 import {
   MAX_RESEARCH_ATTEMPTS,
@@ -10,11 +10,13 @@ import {
   RESEARCH_RETRY_MS,
 } from "./activity";
 import { upsertArticle } from "./articles";
+import { requireUserId } from "./lib/auth";
 import { rankSignals } from "../shared/research-signals";
 
 const CLAIM_BATCH = 8;
 const SIGNAL_READ_LIMIT = 200;
 const CLEANUP_LIMIT = 500;
+const RECENT_SUBJECTS_LIMIT = 10;
 
 // `to` is the claim time; a run is current while activity.claimedAt matches it.
 const runArgs = {
@@ -26,9 +28,30 @@ const runArgs = {
 const subjectSignal = v.object({
   articleId: v.id("articles"),
   title: v.string(),
+  url: v.string(),
+  source: v.optional(v.string()),
   excerpt: v.optional(v.string()),
   kind: v.union(v.literal("save"), v.literal("finish"), v.literal("partial")),
   weight: v.number(),
+});
+
+const prepareContextResult = v.object({
+  signals: v.array(subjectSignal),
+  recentSubjects: v.array(v.string()),
+  topics: v.array(v.string()),
+  disabled: v.boolean(),
+});
+
+const supportArticleSummary = v.object({
+  _id: v.id("articles"),
+  title: v.string(),
+  url: v.string(),
+  source: v.optional(v.string()),
+});
+
+const briefProvenanceResult = v.object({
+  subject: v.string(),
+  supportArticles: v.array(supportArticleSummary),
 });
 
 const briefArticle = v.object({
@@ -50,6 +73,16 @@ export const claimDue = internalMutation({
       )
       .take(CLAIM_BATCH);
     for (const row of due) {
+      const preferences = await loadUserPreferences(ctx, row.userId);
+      if (areBriefsDisabled(preferences)) {
+        await ctx.db.patch("activity", row._id, {
+          claimedAt: null,
+          idle: true,
+          attempts: 0,
+        });
+        await deleteSignalsBefore(ctx, row.userId, now - RESEARCH_LOOKBACK_MS);
+        continue;
+      }
       await ctx.db.patch("activity", row._id, {
         windowStart: now,
         researchDueAt: now + RESEARCH_INTERVAL_MS,
@@ -86,6 +119,40 @@ export const dueNow = internalMutation({
   },
 });
 
+async function loadPreparedSignals(
+  ctx: QueryCtx,
+  args: { userId: string; from: number; to: number },
+) {
+  const rows = await ctx.db
+    .query("signals")
+    .withIndex("by_user_and_windowStart_and_article", (q) =>
+      q
+        .eq("userId", args.userId)
+        .gte("windowStart", args.from)
+        .lt("windowStart", args.to),
+    )
+    .order("desc")
+    .take(SIGNAL_READ_LIMIT);
+  const ranked = rankSignals(rows);
+  const signals = [];
+  for (const signal of ranked) {
+    const article = await ctx.db.get("articles", signal.articleId as Id<"articles">);
+    if (!article || article.userId !== args.userId || !article.title.trim()) {
+      continue;
+    }
+    signals.push({
+      articleId: article._id,
+      title: article.title,
+      url: article.url,
+      kind: signal.kind,
+      weight: signal.weight,
+      ...(article.source ? { source: article.source } : {}),
+      ...(article.excerpt ? { excerpt: article.excerpt } : {}),
+    });
+  }
+  return signals;
+}
+
 export const prepare = internalQuery({
   args: runArgs,
   returns: v.union(v.null(), v.array(subjectSignal)),
@@ -93,32 +160,90 @@ export const prepare = internalQuery({
     if (!(await currentActivity(ctx, args))) {
       return null;
     }
-    const rows = await ctx.db
-      .query("signals")
-      .withIndex("by_user_and_windowStart_and_article", (q) =>
-        q
-          .eq("userId", args.userId)
-          .gte("windowStart", args.from)
-          .lt("windowStart", args.to),
+    const preferences = await loadUserPreferences(ctx, args.userId);
+    if (areBriefsDisabled(preferences)) {
+      return [];
+    }
+    return await loadPreparedSignals(ctx, args);
+  },
+});
+
+export const prepareContext = internalQuery({
+  args: runArgs,
+  returns: v.union(v.null(), prepareContextResult),
+  handler: async (ctx, args) => {
+    if (!(await currentActivity(ctx, args))) {
+      return null;
+    }
+    const preferences = await loadUserPreferences(ctx, args.userId);
+    const disabled = areBriefsDisabled(preferences);
+    const topics = preferences?.topics ?? [];
+    if (disabled) {
+      return {
+        signals: [],
+        recentSubjects: [],
+        topics,
+        disabled: true,
+      };
+    }
+    const [signals, recentRuns] = await Promise.all([
+      loadPreparedSignals(ctx, args),
+      ctx.db
+        .query("researchRuns")
+        .withIndex("by_user_and_status", (q) =>
+          q.eq("userId", args.userId).eq("status", "done"),
+        )
+        .order("desc")
+        .take(RECENT_SUBJECTS_LIMIT),
+    ]);
+    const recentSubjects = recentRuns
+      .map((run) => run.subject?.trim())
+      .filter((subject): subject is string => Boolean(subject));
+    return {
+      signals,
+      recentSubjects,
+      topics,
+      disabled: false,
+    };
+  },
+});
+
+export const briefProvenance = query({
+  args: { articleId: v.id("articles") },
+  returns: v.union(v.null(), briefProvenanceResult),
+  handler: async (ctx, args) => {
+    const userId = await requireUserId(ctx);
+    const article = await ctx.db.get("articles", args.articleId);
+    if (!article || article.userId !== userId) {
+      return null;
+    }
+    const [run] = await ctx.db
+      .query("researchRuns")
+      .withIndex("by_user_and_articleId", (q) =>
+        q.eq("userId", userId).eq("articleId", args.articleId),
       )
       .order("desc")
-      .take(SIGNAL_READ_LIMIT);
-    const ranked = rankSignals(rows);
-    const signals = [];
-    for (const signal of ranked) {
-      const article = await ctx.db.get("articles", signal.articleId as Id<"articles">);
-      if (!article || article.userId !== args.userId || !article.title.trim()) {
+      .take(1);
+    if (!run) {
+      return null;
+    }
+    const supportArticles = [];
+    for (const supportId of run.supportIds ?? []) {
+      const support = await ctx.db.get("articles", supportId);
+      if (!support || support.userId !== userId) {
         continue;
       }
-      signals.push({
-        articleId: article._id,
-        title: article.title,
-        kind: signal.kind,
-        weight: signal.weight,
-        ...(article.excerpt ? { excerpt: article.excerpt } : {}),
+      supportArticles.push({
+        _id: support._id,
+        title: support.title,
+        url: support.url,
+        ...(support.source ? { source: support.source } : {}),
       });
     }
-    return signals;
+    return {
+      subject: run.subject ?? "",
+      supportArticles,
+    };
   },
 });
 
@@ -148,6 +273,11 @@ export const complete = internalMutation({
         idle: true,
         attempts: 0,
       });
+      await deleteSignalsBefore(
+        ctx,
+        args.userId,
+        Date.now() - RESEARCH_LOOKBACK_MS,
+      );
       return null;
     }
     if (!args.article || !args.subject) {
@@ -213,8 +343,36 @@ export const fail = internalMutation({
   },
 });
 
+export const cleanupSignalsBefore = internalMutation({
+  args: {
+    userId: v.string(),
+    before: v.number(),
+  },
+  returns: v.number(),
+  handler: async (ctx, args) => {
+    return await deleteSignalsBefore(ctx, args.userId, args.before);
+  },
+});
+
 export function briefUrl(at: number): string {
-  return `urn:reader:brief:${new Date(at).toISOString().slice(0, 10)}`;
+  return `urn:reader:brief:${new Date(at).toISOString().slice(0, 10)}-${at}`;
+}
+
+async function loadUserPreferences(
+  ctx: QueryCtx | MutationCtx,
+  userId: string,
+) {
+  return await ctx.db
+    .query("preferences")
+    .withIndex("by_user", (q) => q.eq("userId", userId))
+    .unique();
+}
+
+function areBriefsDisabled(preferences: Doc<"preferences"> | null): boolean {
+  if (!preferences) {
+    return false;
+  }
+  return (preferences.briefsEnabled ?? preferences.enabled) === false;
 }
 
 async function loadActivity(ctx: QueryCtx | MutationCtx, userId: string) {
@@ -239,7 +397,7 @@ async function deleteSignalsBefore(
   ctx: MutationCtx,
   userId: string,
   before: number,
-) {
+): Promise<number> {
   const rows = await ctx.db
     .query("signals")
     .withIndex("by_user_and_windowStart_and_article", (q) =>
@@ -249,4 +407,11 @@ async function deleteSignalsBefore(
   for (const row of rows) {
     await ctx.db.delete("signals", row._id);
   }
+  if (rows.length === CLEANUP_LIMIT) {
+    await ctx.scheduler.runAfter(0, internal.research.cleanupSignalsBefore, {
+      userId,
+      before,
+    });
+  }
+  return rows.length;
 }

@@ -1,4 +1,5 @@
 import { ConvexError, v } from "convex/values";
+import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
 import { internalMutation, internalQuery, mutation, query } from "./_generated/server";
@@ -9,18 +10,43 @@ import {
   MAX_SOURCES,
   nextRunAtForSave,
   normalizeSources,
+  normalizeSourceUrl,
   normalizeTopics,
   type SourceLink,
 } from "../shared/settings";
 
+const sourceKind = v.union(
+  v.literal("feed"),
+  v.literal("publication"),
+  v.literal("aggregator"),
+);
+
+type SourceKind = "feed" | "publication" | "aggregator";
+
 const sourceLink = v.object({
   url: v.string(),
   host: v.string(),
+  kind: v.optional(sourceKind),
+  feedUrl: v.optional(v.string()),
+  lastFetchedAt: v.optional(v.number()),
+  lastError: v.optional(v.string()),
+  itemCount: v.optional(v.number()),
 });
+
+type SourceLinkSnapshot = {
+  url: string;
+  host: string;
+  kind?: SourceKind;
+  feedUrl?: string;
+  lastFetchedAt?: number;
+  lastError?: string;
+  itemCount?: number;
+};
 
 const settingsSnapshot = v.object({
   topics: v.array(v.string()),
   enabled: v.boolean(),
+  briefsEnabled: v.boolean(),
   nextRunAt: v.union(v.number(), v.null()),
   sources: v.array(sourceLink),
 });
@@ -28,14 +54,25 @@ const settingsSnapshot = v.object({
 const emptySettings = {
   topics: [] as string[],
   enabled: false,
+  briefsEnabled: false,
   nextRunAt: null,
-  sources: [] as SourceLink[],
+  sources: [] as SourceLinkSnapshot[],
 };
 
 type ReadCtx = QueryCtx | MutationCtx;
 
-function toLink(source: Doc<"sources">): SourceLink {
-  return { url: source.url, host: source.host };
+function toLink(source: Doc<"sources">): SourceLinkSnapshot {
+  return {
+    url: source.url,
+    host: source.host,
+    ...(source.kind !== undefined ? { kind: source.kind } : {}),
+    ...(source.feedUrl !== undefined ? { feedUrl: source.feedUrl } : {}),
+    ...(source.lastFetchedAt !== undefined
+      ? { lastFetchedAt: source.lastFetchedAt }
+      : {}),
+    ...(source.lastError !== undefined ? { lastError: source.lastError } : {}),
+    ...(source.itemCount !== undefined ? { itemCount: source.itemCount } : {}),
+  };
 }
 
 async function loadSources(ctx: ReadCtx, userId: string) {
@@ -61,6 +98,7 @@ async function readSettings(ctx: ReadCtx, userId: string) {
   return {
     topics: preferences.topics,
     enabled: preferences.enabled,
+    briefsEnabled: preferences.briefsEnabled ?? preferences.enabled,
     nextRunAt: preferences.nextRunAt,
     sources: sources.map(toLink),
   };
@@ -69,14 +107,20 @@ async function readSettings(ctx: ReadCtx, userId: string) {
 const saveArgs = {
   topics: v.array(v.string()),
   enabled: v.boolean(),
+  briefsEnabled: v.optional(v.boolean()),
   urls: v.array(v.string()),
 };
 
 type SaveArgs = {
   topics: string[];
   enabled: boolean;
+  briefsEnabled?: boolean;
   urls: string[];
 };
+
+function sameStringList(a: string[], b: string[]): boolean {
+  return a.length === b.length && a.every((value, index) => value === b[index]);
+}
 
 async function writeSettings(ctx: MutationCtx, userId: string, args: SaveArgs) {
   const topics = normalizeTopics(args.topics);
@@ -88,16 +132,32 @@ async function writeSettings(ctx: MutationCtx, userId: string, args: SaveArgs) {
     throw new ConvexError(sources.error);
   }
 
-  const existing = await loadPreferences(ctx, userId);
-  const nextRunAt = nextRunAtForSave(
-    existing,
-    { enabled: args.enabled },
-    Date.now(),
+  const now = Date.now();
+  const [existing, existingSources] = await Promise.all([
+    loadPreferences(ctx, userId),
+    loadSources(ctx, userId),
+  ]);
+  const topicsChanged =
+    !existing || !sameStringList(existing.topics, topics.topics);
+  const sourcesChanged = !sameStringList(
+    existingSources.map((source) => source.url),
+    sources.sources.map((source) => source.url),
   );
+  const nextRunAt =
+    args.enabled && existing?.enabled && (topicsChanged || sourcesChanged)
+      ? now
+      : nextRunAtForSave(existing, { enabled: args.enabled }, now);
+  const storedBriefsEnabled =
+    args.briefsEnabled !== undefined
+      ? args.briefsEnabled
+      : existing?.briefsEnabled;
   const preferences = {
     topics: topics.topics,
     enabled: args.enabled,
     nextRunAt,
+    ...(storedBriefsEnabled !== undefined
+      ? { briefsEnabled: storedBriefsEnabled }
+      : {}),
   };
   if (existing) {
     await ctx.db.patch("preferences", existing._id, preferences);
@@ -107,7 +167,10 @@ async function writeSettings(ctx: MutationCtx, userId: string, args: SaveArgs) {
 
   await replaceSources(ctx, userId, sources.sources);
   return {
-    ...preferences,
+    topics: topics.topics,
+    enabled: args.enabled,
+    briefsEnabled: storedBriefsEnabled ?? args.enabled,
+    nextRunAt,
     sources: (await loadSources(ctx, userId)).map(toLink),
   };
 }
@@ -212,7 +275,99 @@ export const claimCollect = mutation({
   handler: async (ctx) => {
     const userId = await requireUserId(ctx);
     const claim = await claimWindow(ctx, userId);
+    if (claim.scheduled && claim.nextRunAt !== null) {
+      await ctx.scheduler.runAfter(0, internal.collect.runForUser, {
+        userId,
+        expectedNextRunAt: claim.nextRunAt,
+      });
+    }
     return { scheduled: claim.scheduled };
+  },
+});
+
+const sourceStatusUpdate = v.object({
+  url: v.string(),
+  kind: v.optional(sourceKind),
+  feedUrl: v.optional(v.union(v.string(), v.null())),
+  lastFetchedAt: v.number(),
+  lastError: v.optional(v.union(v.string(), v.null())),
+  itemCount: v.optional(v.number()),
+});
+
+type SourceStatusUpdate = {
+  url: string;
+  kind?: SourceKind;
+  feedUrl?: string | null;
+  lastFetchedAt: number;
+  lastError?: string | null;
+  itemCount?: number;
+};
+
+async function applySourceStatusUpdates(
+  ctx: MutationCtx,
+  userId: string,
+  updates: SourceStatusUpdate[],
+): Promise<{ updated: number }> {
+  if (updates.length > MAX_SOURCES) {
+    throw new ConvexError(`Update at most ${MAX_SOURCES} sources at a time.`);
+  }
+  let updated = 0;
+  for (const update of updates) {
+    const normalized = normalizeSourceUrl(update.url);
+    if (!normalized.ok) {
+      continue;
+    }
+    const row = await ctx.db
+      .query("sources")
+      .withIndex("by_user_and_url", (q) =>
+        q.eq("userId", userId).eq("url", normalized.source.url),
+      )
+      .unique();
+    if (!row) {
+      continue;
+    }
+    const patch: {
+      kind?: SourceKind;
+      feedUrl?: string | undefined;
+      lastFetchedAt: number;
+      lastError: string | undefined;
+      itemCount?: number;
+    } = {
+      lastFetchedAt: update.lastFetchedAt,
+      lastError: update.lastError ? update.lastError.slice(0, 300) : undefined,
+    };
+    if (update.kind !== undefined) {
+      patch.kind = update.kind;
+    }
+    if ("feedUrl" in update) {
+      patch.feedUrl = update.feedUrl ?? undefined;
+    }
+    if (update.itemCount !== undefined) {
+      patch.itemCount = update.itemCount;
+    }
+    await ctx.db.patch("sources", row._id, patch);
+    updated += 1;
+  }
+  return { updated };
+}
+
+export const recordSourceStatus = mutation({
+  args: { updates: v.array(sourceStatusUpdate) },
+  returns: v.object({ updated: v.number() }),
+  handler: async (ctx, args) => {
+    const userId = await requireUserId(ctx);
+    return await applySourceStatusUpdates(ctx, userId, args.updates);
+  },
+});
+
+export const recordSourceStatusForUser = internalMutation({
+  args: {
+    userId: v.string(),
+    updates: v.array(sourceStatusUpdate),
+  },
+  returns: v.object({ updated: v.number() }),
+  handler: async (ctx, args) => {
+    return await applySourceStatusUpdates(ctx, args.userId, args.updates);
   },
 });
 

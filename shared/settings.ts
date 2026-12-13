@@ -2,14 +2,32 @@ export const MAX_TOPICS = 30;
 export const MAX_TOPIC_LENGTH = 48;
 export const MAX_SOURCES = 20;
 
+export type SourceKind = "feed" | "publication" | "aggregator";
+
 export type SourceLink = {
   url: string;
   host: string;
+  kind?: SourceKind;
+  feedUrl?: string;
+  lastFetchedAt?: number;
+  lastError?: string;
+  itemCount?: number;
 };
 
 export type StoredPreferences = {
   enabled: boolean;
   nextRunAt: number | null;
+  topics?: string[];
+  sources?: string[];
+  briefsEnabled?: boolean;
+};
+
+export type NextPreferencesInput = {
+  enabled: boolean;
+  changed?: boolean;
+  topics?: string[];
+  sources?: string[];
+  urls?: string[];
 };
 
 const HOUR_MS = 60 * 60 * 1000;
@@ -116,17 +134,66 @@ export function normalizeSources(
   return { ok: true, sources };
 }
 
-/** Keep the existing due time when finds stay on. */
+function sameTopics(left: string[], right: string[]): boolean {
+  const toSet = (list: string[]) =>
+    Array.from(
+      new Set(
+        list
+          .flatMap((item) => item.split(","))
+          .map((item) => normalizeTopic(item).toLowerCase())
+          .filter(Boolean),
+      ),
+    ).sort();
+  const a = toSet(left);
+  const b = toSet(right);
+  return a.length === b.length && a.every((value, index) => value === b[index]);
+}
+
+function normalizeUrlForCompare(value: string): string {
+  const normalized = normalizeSourceUrl(value);
+  return normalized.ok ? normalized.source.url : value.trim();
+}
+
+function sameSourceUrls(left: string[], right: string[]): boolean {
+  const toSet = (list: string[]) =>
+    Array.from(new Set(list.map(normalizeUrlForCompare).filter(Boolean))).sort();
+  const a = toSet(left);
+  const b = toSet(right);
+  return a.length === b.length && a.every((value, index) => value === b[index]);
+}
+
+/**
+ * Keep the existing due time when finds stay on with unchanged topics/sources.
+ * Reset to `now` when enabling, when no due time exists, or when topics/sources changed.
+ */
 export function nextRunAtForSave(
   previous: StoredPreferences | null,
-  next: { enabled: boolean },
+  next: NextPreferencesInput,
   now: number,
 ): number | null {
   if (!next.enabled) {
     return null;
   }
-  if (previous?.enabled && previous.nextRunAt !== null) {
-    return previous.nextRunAt;
+  if (!previous?.enabled || previous.nextRunAt === null) {
+    return now;
   }
-  return now;
+  if (next.changed) {
+    return now;
+  }
+  if (
+    previous.topics !== undefined &&
+    next.topics !== undefined &&
+    !sameTopics(previous.topics, next.topics)
+  ) {
+    return now;
+  }
+  const nextSources = next.sources ?? next.urls;
+  if (
+    previous.sources !== undefined &&
+    nextSources !== undefined &&
+    !sameSourceUrls(previous.sources, nextSources)
+  ) {
+    return now;
+  }
+  return previous.nextRunAt;
 }

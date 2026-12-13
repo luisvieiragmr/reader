@@ -50,4 +50,57 @@ test("the due time stays put unless finds are turned off or back on", () => {
     nextRunAtForSave({ enabled: false, nextRunAt: null }, { enabled: true }, 50),
   ).toBe(50);
   expect(nextRunAtForSave(null, { enabled: true }, 50)).toBe(50);
+  expect(
+    nextRunAtForSave({ enabled: true, nextRunAt: null }, { enabled: true }, 50),
+  ).toBe(50);
+});
+
+test("nextRunAtForSave resets to now when topics, sources, or changed flag differ", () => {
+  const previous = {
+    enabled: true,
+    nextRunAt: 1000,
+    topics: ["AI", "TypeScript"],
+    sources: ["https://simonwillison.net/", "https://lobste.rs/"],
+  };
+
+  // Unchanged (case/order/www-insensitive) keeps cooldown
+  expect(
+    nextRunAtForSave(
+      previous,
+      {
+        enabled: true,
+        topics: ["typescript", "AI"],
+        sources: ["lobste.rs", "https://www.simonwillison.net/"],
+      },
+      500,
+    ),
+  ).toBe(1000);
+
+  // Explicit changed flag resets cooldown
+  expect(nextRunAtForSave(previous, { enabled: true, changed: true }, 500)).toBe(
+    500,
+  );
+
+  // Topics changed resets cooldown
+  expect(
+    nextRunAtForSave(
+      previous,
+      { enabled: true, topics: ["AI", "TypeScript", "Rust"] },
+      500,
+    ),
+  ).toBe(500);
+
+  // Sources changed (via sources or urls) resets cooldown
+  expect(
+    nextRunAtForSave(
+      previous,
+      { enabled: true, urls: ["https://simonwillison.net/", "https://overreacted.io/"] },
+      500,
+    ),
+  ).toBe(500);
+
+  // Disabled always returns null even when changed
+  expect(
+    nextRunAtForSave(previous, { enabled: false, changed: true }, 500),
+  ).toBeNull();
 });
