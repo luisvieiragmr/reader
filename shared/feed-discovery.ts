@@ -61,7 +61,7 @@ export type ParsedFeed = {
 export type SourceFetchUpdate = {
   url: string;
   kind: SourceKind;
-  feedUrl?: string;
+  feedUrl?: string | null;
   lastFetchedAt: number;
   lastError?: string;
   itemCount: number;
@@ -184,11 +184,11 @@ export function classifySource(args: {
   links?: string[];
 }): SourceKind {
   const host = bareHost(args.host ?? hostFromUrl(args.url));
-  if (args.content && parseFeedDocument(args.content, args.url)) {
-    return "feed";
-  }
   if (host && isKnownAggregatorHost(host)) {
     return "aggregator";
+  }
+  if (args.content && parseFeedDocument(args.content, args.url)) {
+    return "feed";
   }
 
   const extractedLinks = args.links ?? (args.html ? extractMainPageLinks(args.html, args.url) : []);
@@ -312,13 +312,24 @@ async function pollSingleSource(
     source.kind ??
     (isKnownAggregatorHost(source.host) ? "aggregator" : "publication");
 
+  const hasSeparateCachedFeed = Boolean(
+    source.feedUrl && source.feedUrl !== source.url,
+  );
   const primaryUrl = source.feedUrl ?? source.url;
 
   try {
-    const primaryResponse = await fetcher(primaryUrl);
-    if (!primaryResponse.ok) {
-      // If a cached feedUrl failed, fall back to the source homepage once to re-discover.
-      if (source.feedUrl && source.feedUrl !== source.url) {
+    let primaryResponse: Response | null = null;
+    let primaryError: unknown = null;
+    try {
+      primaryResponse = await fetcher(primaryUrl);
+    } catch (error) {
+      primaryError = error;
+    }
+
+    if (!primaryResponse || !primaryResponse.ok) {
+      // If a cached feedUrl failed (HTTP error or thrown error), fall back to the
+      // source homepage once to re-discover or clear the dead feedUrl.
+      if (hasSeparateCachedFeed) {
         return await pollHomepageForFeed(
           source,
           fetcher,
@@ -327,6 +338,11 @@ async function pollSingleSource(
           defaultKind,
         );
       }
+      const lastError = primaryResponse
+        ? `HTTP ${primaryResponse.status}`
+        : primaryError instanceof Error
+          ? primaryError.message
+          : "Failed to fetch source";
       return {
         items: [],
         update: {
@@ -334,7 +350,7 @@ async function pollSingleSource(
           kind: defaultKind,
           ...(source.feedUrl ? { feedUrl: source.feedUrl } : {}),
           lastFetchedAt: now,
-          lastError: `HTTP ${primaryResponse.status}`,
+          lastError,
           itemCount: 0,
         },
         feedless: true,
@@ -345,10 +361,11 @@ async function pollSingleSource(
     const parsed = parseFeedDocument(body, source.url, primaryUrl);
     if (parsed) {
       const recent = filterRecentItems(parsed.items, cutoff);
-      const kind: SourceKind =
-        primaryUrl === source.url && !source.kind
+      const kind: SourceKind = isKnownAggregatorHost(source.host)
+        ? "aggregator"
+        : primaryUrl === source.url && !source.kind
           ? "feed"
-          : source.kind ?? (isKnownAggregatorHost(source.host) ? "aggregator" : "publication");
+          : source.kind ?? "publication";
       return {
         items: recent,
         update: {
@@ -362,15 +379,30 @@ async function pollSingleSource(
       };
     }
 
+    // If a cached feedUrl stopped serving a valid feed, re-discover from the homepage.
+    if (hasSeparateCachedFeed) {
+      return await pollHomepageForFeed(
+        source,
+        fetcher,
+        now,
+        cutoff,
+        defaultKind,
+      );
+    }
+
     // Primary URL was HTML rather than a feed; classify and try to discover a feed.
-    return await handleHtmlSource(source, body, fetcher, now, cutoff);
+    return await handleHtmlSource(source, body, fetcher, now, cutoff, false);
   } catch (error) {
     return {
       items: [],
       update: {
         url: source.url,
         kind: defaultKind,
-        ...(source.feedUrl ? { feedUrl: source.feedUrl } : {}),
+        ...(hasSeparateCachedFeed
+          ? { feedUrl: null }
+          : source.feedUrl
+            ? { feedUrl: source.feedUrl }
+            : {}),
         lastFetchedAt: now,
         lastError: error instanceof Error ? error.message : "Failed to fetch source",
         itemCount: 0,
@@ -391,13 +423,30 @@ async function pollHomepageForFeed(
   update: SourceFetchUpdate;
   feedless: boolean;
 }> {
-  const homeResponse = await fetcher(source.url);
+  let homeResponse: Response;
+  try {
+    homeResponse = await fetcher(source.url);
+  } catch (error) {
+    return {
+      items: [],
+      update: {
+        url: source.url,
+        kind: defaultKind,
+        feedUrl: null,
+        lastFetchedAt: now,
+        lastError: error instanceof Error ? error.message : "Failed to fetch source",
+        itemCount: 0,
+      },
+      feedless: true,
+    };
+  }
   if (!homeResponse.ok) {
     return {
       items: [],
       update: {
         url: source.url,
         kind: defaultKind,
+        feedUrl: null,
         lastFetchedAt: now,
         lastError: `HTTP ${homeResponse.status}`,
         itemCount: 0,
@@ -409,11 +458,14 @@ async function pollHomepageForFeed(
   const directFeed = parseFeedDocument(html, source.url, source.url);
   if (directFeed) {
     const recent = filterRecentItems(directFeed.items, cutoff);
+    const kind: SourceKind = isKnownAggregatorHost(source.host)
+      ? "aggregator"
+      : source.kind ?? "feed";
     return {
       items: recent,
       update: {
         url: source.url,
-        kind: source.kind ?? "feed",
+        kind,
         feedUrl: source.url,
         lastFetchedAt: now,
         itemCount: recent.length,
@@ -421,7 +473,7 @@ async function pollHomepageForFeed(
       feedless: false,
     };
   }
-  return await handleHtmlSource(source, html, fetcher, now, cutoff);
+  return await handleHtmlSource(source, html, fetcher, now, cutoff, true);
 }
 
 async function handleHtmlSource(
@@ -430,6 +482,7 @@ async function handleHtmlSource(
   fetcher: (url: string) => Promise<Response>,
   now: number,
   cutoff: number,
+  clearFeedUrl: boolean,
 ): Promise<{
   items: FeedCandidate[];
   update: SourceFetchUpdate;
@@ -478,7 +531,7 @@ async function handleHtmlSource(
     update: {
       url: source.url,
       kind,
-      ...(discoveredFeeds[0] ? { feedUrl: discoveredFeeds[0] } : {}),
+      ...(clearFeedUrl ? { feedUrl: null } : {}),
       lastFetchedAt: now,
       itemCount: 0,
     },
@@ -893,8 +946,14 @@ function cleanFeedExcerpt(raw: string | undefined): string | undefined {
 
 function titleFromSlug(url: string): string {
   const segment = new URL(url).pathname.split("/").filter(Boolean).at(-1) ?? "";
+  let decoded = segment;
+  try {
+    decoded = decodeURIComponent(segment);
+  } catch {
+    // Keep raw segment when percent-encoding is malformed.
+  }
   return (
-    decodeURIComponent(segment)
+    decoded
       .replace(/\.[a-z0-9]+$/i, "")
       .replace(/[-_]+/g, " ")
       .trim() || hostFromUrl(url)

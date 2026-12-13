@@ -451,4 +451,69 @@ describe("digest settings", () => {
       feedUrl: "https://simonwillison.net/atom/everything/",
     });
   });
+
+  test("validates, normalizes, and clears feedUrl in recordSourceStatus and recordSourceStatusForUser", async () => {
+    const t0 = Date.parse("2026-11-13T10:00:00Z");
+    const t = convexTest(schema, modules);
+    const user = asUser(t);
+    const userId = `${identity.issuer}|user_a`;
+
+    await user.mutation(api.settings.save, {
+      topics: ["AI"],
+      enabled: true,
+      urls: ["https://simonwillison.net/"],
+    });
+
+    await expect(
+      user.mutation(api.settings.recordSourceStatus, {
+        updates: [
+          {
+            url: "https://simonwillison.net/",
+            feedUrl: "javascript:alert(1)",
+            lastFetchedAt: t0,
+          },
+        ],
+      }),
+    ).rejects.toThrow("Enter a valid http(s) link.");
+
+    await expect(
+      t.mutation(internal.settings.recordSourceStatusForUser, {
+        userId,
+        updates: [
+          {
+            url: "https://simonwillison.net/",
+            feedUrl: "file:///etc/passwd",
+            lastFetchedAt: t0,
+          },
+        ],
+      }),
+    ).rejects.toThrow("Enter a valid http(s) link.");
+
+    await user.mutation(api.settings.recordSourceStatus, {
+      updates: [
+        {
+          url: "https://simonwillison.net/",
+          feedUrl: "https://www.simonwillison.net/atom/everything/#top",
+          lastFetchedAt: t0,
+        },
+      ],
+    });
+    expect((await user.query(api.settings.get, {})).sources[0]?.feedUrl).toBe(
+      "https://simonwillison.net/atom/everything/",
+    );
+
+    // Passing feedUrl: null explicitly clears the cached feedUrl.
+    await user.mutation(api.settings.recordSourceStatus, {
+      updates: [
+        {
+          url: "https://simonwillison.net/",
+          feedUrl: null,
+          lastFetchedAt: t0 + 1000,
+        },
+      ],
+    });
+    expect(
+      "feedUrl" in (await user.query(api.settings.get, {})).sources[0]!,
+    ).toBe(false);
+  });
 });
