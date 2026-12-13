@@ -14,16 +14,27 @@ const answerSchema = z.object({
   support: z.array(z.number().int()),
 });
 
-export async function inferSubject(args: {
+export type InferSubjectArgs = {
   apiKey: string;
   signals: SubjectSignal[];
-}): Promise<InferredSubject | null> {
+  recentSubjects?: string[];
+  topics?: string[];
+};
+
+export async function inferSubject(
+  args: InferSubjectArgs,
+): Promise<InferredSubject | null> {
   const openai = createOpenAI({ apiKey: args.apiKey });
   const result = await generateText({
     model: openai("gpt-5.4-mini"),
     system: SUBJECT_SYSTEM,
-    prompt: subjectPrompt(args.signals),
+    prompt: subjectPrompt(args.signals, {
+      recentSubjects: args.recentSubjects,
+      topics: args.topics,
+    }),
     output: Output.object({ schema: answerSchema }),
   });
-  return parseSubject(result.output, args.signals);
+  return parseSubject(result.output, args.signals, {
+    recentSubjects: args.recentSubjects,
+  });
 }

@@ -10,7 +10,39 @@ export type ResearchArticle = {
   wordCount: number;
 };
 
+export type BriefProvenanceSource = {
+  articleId: string;
+  title: string;
+  url?: string;
+  source?: string;
+};
+
+export type BriefProvenance = {
+  subject: string;
+  supportArticles: BriefProvenanceSource[];
+};
+
 type Section = { heading: string; text: string };
+
+/** Validate and clean an HTTP(S) citation URL, rejecting unsafe or malformed URLs. */
+export function normalizeCitationUrl(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed || /[\s<>]/.test(trimmed)) {
+    return null;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      return null;
+    }
+    if (!parsed.hostname) {
+      return null;
+    }
+    return trimmed;
+  } catch {
+    return null;
+  }
+}
 
 /** Exa deep search output: `{ title, sections: [{ heading, text }] }`. */
 export function articleFromResearch(args: {
@@ -68,31 +100,62 @@ function readSections(value: unknown): Section[] {
       return [];
     }
     const { heading, text } = item as Record<string, unknown>;
-    const body = typeof text === "string" ? linkBareUrls(text.trim()) : "";
+    const cleanHeading =
+      typeof heading === "string"
+        ? heading.replace(/^#+\s*/, "").replace(/\s+/g, " ").trim()
+        : "";
+    const rawBody =
+      typeof text === "string"
+        ? stripDuplicateHeading(text.replace(/\r\n/g, "\n").trim(), cleanHeading)
+        : "";
+    const body = rawBody ? linkBareUrls(rawBody) : "";
     if (!body) {
       return [];
     }
     return [
       {
-        heading:
-          typeof heading === "string"
-            ? heading.replace(/^#+\s*/, "").replace(/\s+/g, " ").trim()
-            : "",
+        heading: cleanHeading,
         text: body,
       },
     ];
   });
 }
 
+function stripDuplicateHeading(body: string, heading: string): string {
+  if (!heading) {
+    return body;
+  }
+  const match = /^#{1,6}\s+([^\n]+)\n+([\s\S]+)$/.exec(body);
+  if (!match) {
+    return body;
+  }
+  const firstHeading = match[1].replace(/\s+/g, " ").trim();
+  if (firstHeading.toLowerCase() !== heading.toLowerCase()) {
+    return body;
+  }
+  return match[2].trim();
+}
+
 /** Deep search sometimes cites as `((https://…))` instead of a markdown link. */
 function linkBareUrls(text: string): string {
   return text
-    .replace(/\(\((https?:\/\/[^\s()]+)\)\)/g, (_match, url: string) =>
-      `([${hostLabel(url)}](${url}))`,
+    .replace(/\(\((https?:\/\/[^\s()]+)\)\)/g, (match, rawUrl: string) =>
+      formatBareCitation(match, rawUrl),
     )
-    .replace(/(?<!\])\((https?:\/\/[^\s()]+)\)/g, (_match, url: string) =>
-      `([${hostLabel(url)}](${url}))`,
+    .replace(/(?<!\])\((https?:\/\/[^\s()]+)\)/g, (match, rawUrl: string) =>
+      formatBareCitation(match, rawUrl),
     );
+}
+
+function formatBareCitation(original: string, rawUrl: string): string {
+  const trailingMatch = /([.,;:!?]+)$/.exec(rawUrl);
+  const trailing = trailingMatch ? trailingMatch[1] : "";
+  const candidate = trailing ? rawUrl.slice(0, -trailing.length) : rawUrl;
+  const url = normalizeCitationUrl(candidate);
+  if (!url) {
+    return original;
+  }
+  return `([${hostLabel(url)}](${markdownHref(url)})${trailing})`;
 }
 
 function hostLabel(url: string): string {
@@ -104,22 +167,44 @@ function hostLabel(url: string): string {
 }
 
 function uniqueSources(citations: ResearchCitation[]): ResearchCitation[] {
-  const seen = new Set<string>();
+  const byKey = new Map<string, ResearchCitation>();
   const sources: ResearchCitation[] = [];
   for (const citation of citations) {
-    if (!/^https?:\/\//i.test(citation.url) || seen.has(citation.url)) {
+    const url = normalizeCitationUrl(citation.url);
+    if (!url) {
       continue;
     }
-    seen.add(citation.url);
-    sources.push(citation);
+    const key = canonicalCitationKey(url);
+    const title = citation.title?.replace(/\s+/g, " ").trim() || undefined;
+    const existing = byKey.get(key);
+    if (existing) {
+      if (!existing.title && title) {
+        existing.title = title;
+      }
+      continue;
+    }
+    const entry: ResearchCitation = title ? { url, title } : { url };
+    byKey.set(key, entry);
+    sources.push(entry);
   }
   return sources;
 }
 
+function canonicalCitationKey(url: string): string {
+  const parsed = new URL(url);
+  parsed.hash = "";
+  return `${parsed.origin.toLowerCase()}${parsed.pathname}${parsed.search}`;
+}
+
+function markdownHref(url: string): string {
+  return url.replace(/\(/g, "%28").replace(/\)/g, "%29");
+}
+
 function withSources(body: string, sources: ResearchCitation[]): string {
   const lines = sources.map((source) => {
-    const label = source.title?.replace(/\s+/g, " ").trim() || source.url;
-    return `- [${label.replace(/[[\]]/g, "")}](${source.url})`;
+    const rawLabel = source.title?.replace(/\s+/g, " ").trim() || source.url;
+    const label = rawLabel.replace(/[[\]]/g, "").trim() || source.url;
+    return `- [${label}](${markdownHref(source.url)})`;
   });
   return `${body}\n\n## Sources\n\n${lines.join("\n")}`;
 }

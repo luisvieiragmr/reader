@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { articleFromResearch } from "./research-article";
+import { articleFromResearch, normalizeCitationUrl } from "./research-article";
 
 const citations = [
   { url: "https://nodejs.org/en/blog/a", title: "Node.js 27 alpha" },
@@ -63,6 +63,86 @@ test("links a single bare citation but leaves markdown links alone", () => {
   expect(article?.body.split("\n")[2]).toBe(
     "Claim ([example.com](https://example.com/b)) and [kept](https://nodejs.org/en/blog/a).",
   );
+});
+
+test("preserves trailing punctuation outside bare URL citations", () => {
+  const article = articleFromResearch({
+    content: {
+      title: "Title",
+      sections: [
+        {
+          heading: "Evidence",
+          text: "First (https://example.com/b.) and second ((https://nodejs.org/en/blog/a;)).",
+        },
+      ],
+    },
+    citations,
+  });
+  expect(article?.body.split("\n")[2]).toBe(
+    "First ([example.com](https://example.com/b).) and second ([nodejs.org](https://nodejs.org/en/blog/a);).",
+  );
+});
+
+test("deduplicates citations across fragments and host case, adopting missing titles", () => {
+  const article = articleFromResearch({
+    content: {
+      title: "Title",
+      sections: [{ heading: "One", text: "Body text." }],
+    },
+    citations: [
+      { url: "  https://Example.COM/article#intro  " },
+      { url: "https://example.com/article#details", title: "Primary Report" },
+      {
+        url: "https://en.wikipedia.org/wiki/Rust_(programming_language)",
+        title: "[Rust (lang)]",
+      },
+      { url: "https://example.com/empty-title", title: "[]" },
+    ],
+  });
+  expect(article?.body).toBe(
+    [
+      "## One",
+      "",
+      "Body text.",
+      "",
+      "## Sources",
+      "",
+      "- [Primary Report](https://Example.COM/article#intro)",
+      "- [Rust (lang)](https://en.wikipedia.org/wiki/Rust_%28programming_language%29)",
+      "- [https://example.com/empty-title](https://example.com/empty-title)",
+    ].join("\n"),
+  );
+});
+
+test("strips duplicated leading heading inside section text and normalizes CRLF", () => {
+  const article = articleFromResearch({
+    content: {
+      title: "Title",
+      sections: [
+        {
+          heading: "What changed",
+          text: "## What changed\r\n\r\nFirst paragraph.\r\n\r\nSecond paragraph.",
+        },
+      ],
+    },
+    citations,
+  });
+  expect(article?.body.startsWith("## What changed\n\nFirst paragraph.\n\nSecond paragraph.")).toBe(
+    true,
+  );
+});
+
+test("normalizeCitationUrl accepts valid http(s) URLs and rejects unsafe or malformed inputs", () => {
+  expect(normalizeCitationUrl(" https://example.com/a?x=1 ")).toBe(
+    "https://example.com/a?x=1",
+  );
+  expect(normalizeCitationUrl("http://example.org/path")).toBe(
+    "http://example.org/path",
+  );
+  expect(normalizeCitationUrl("javascript:alert(1)")).toBeNull();
+  expect(normalizeCitationUrl("urn:reader:brief:2026-01-01")).toBeNull();
+  expect(normalizeCitationUrl("https://example.com/bad url")).toBeNull();
+  expect(normalizeCitationUrl("not a url")).toBeNull();
 });
 
 test("reads JSON text and refuses an article without sources or sections", () => {
