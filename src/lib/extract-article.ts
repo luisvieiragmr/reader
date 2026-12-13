@@ -1,4 +1,5 @@
 import { ArticleSizeError, MAX_PDF_BYTES, isPdfContentType, startsWithPdf } from "./article-document";
+import { fetchPublicArticle } from "./fetch-public-article";
 import {
   addTransformations,
   extract,
@@ -11,9 +12,6 @@ import {
   isPlaceholderImageSrc,
   pickBestSrcsetUrl,
 } from "./html-to-markdown";
-
-const USER_AGENT =
-  "Mozilla/5.0 (compatible; Reader/0.1; +https://localhost) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36";
 
 const MAX_BODY_CHARS = 700_000;
 
@@ -329,16 +327,6 @@ function limitBody(markdown: string): string {
   return `${markdown.slice(0, MAX_BODY_CHARS)}\n\n…`;
 }
 
-function fetchDocument(articleUrl: string): Promise<Response> {
-  return fetch(articleUrl, {
-    headers: {
-      "user-agent": USER_AGENT,
-      accept: "text/html,application/xhtml+xml,application/pdf;q=0.9,*/*;q=0.8",
-    },
-    redirect: "follow",
-  });
-}
-
 function declaredLength(response: Response): number | undefined {
   const raw = response.headers.get("content-length");
   if (!raw) {
@@ -419,7 +407,7 @@ async function readDocumentBytes(
 
 async function loadDocument(
   url: string,
-  fetcher = fetchDocument,
+  fetcher: (url: string) => Promise<Response> = fetchPublicArticle,
 ): Promise<{ bytes: Uint8Array; pdf: boolean }> {
   const response = await fetcher(url);
   if (response.status >= 400) {

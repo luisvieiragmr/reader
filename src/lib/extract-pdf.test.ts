@@ -77,32 +77,29 @@ test("saves a PDF URL from its bytes when the content type is missing", async ()
     author: "Google",
     lines: [{ y: 720, text: "Fetched from a link that does not end in pdf." }],
   });
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(async () => {
-      return new Response(Buffer.from(bytes), {
-        headers: { "content-type": "application/octet-stream" },
-      });
-    }),
-  );
+  const fetcher = vi.fn(async () => {
+    return new Response(Buffer.from(bytes), {
+      headers: { "content-type": "application/octet-stream" },
+    });
+  });
 
-  const article = await extractArticle("https://cdn.example.com/reports/state");
+  const article = await extractArticle(
+    "https://cdn.example.com/reports/state",
+    fetcher,
+  );
 
   expect(article.title).toBe("State of AI-assisted Software Development");
   expect(article.bodyHtml).toBe("Fetched from a link that does not end in pdf.");
 });
 
 test("keeps extracting HTML when a .pdf URL returns a web page", async () => {
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(async () => {
-      return new Response(articleHtml(), {
-        headers: { "content-type": "text/html; charset=utf-8" },
-      });
-    }),
-  );
+  const fetcher = vi.fn(async () => {
+    return new Response(articleHtml(), {
+      headers: { "content-type": "text/html; charset=utf-8" },
+    });
+  });
 
-  const article = await extractArticle("https://example.com/download.pdf");
+  const article = await extractArticle("https://example.com/download.pdf", fetcher);
 
   expect(article.title).toBe("Deep Systems Engineering");
   expect(article.bodyHtml).toContain("observability");
@@ -124,19 +121,16 @@ test("rejects a PDF over the size limit before parsing it", async () => {
   const bytes = pdfDocument({
     lines: [{ y: 720, text: "This body is smaller than the declared length." }],
   });
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(async () => {
-      return new Response(Buffer.from(bytes), {
-        headers: {
-          "content-type": "application/pdf",
-          "content-length": String(MAX_PDF_BYTES + 1),
-        },
-      });
-    }),
-  );
+  const fetcher = vi.fn(async () => {
+    return new Response(Buffer.from(bytes), {
+      headers: {
+        "content-type": "application/pdf",
+        "content-length": String(MAX_PDF_BYTES + 1),
+      },
+    });
+  });
 
-  await expect(extractArticle(PDF_URL)).rejects.toThrow(
+  await expect(extractArticle(PDF_URL, fetcher)).rejects.toThrow(
     "This PDF exceeds Reader’s 64 MiB limit.",
   );
 });
@@ -156,28 +150,22 @@ test("stops reading a PDF stream once it passes the size limit", async () => {
       controller.enqueue(chunk);
     },
   });
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(async () => {
-      return new Response(stream, {
-        headers: { "content-type": "application/octet-stream" },
-      });
-    }),
-  );
+  const fetcher = vi.fn(async () => {
+    return new Response(stream, {
+      headers: { "content-type": "application/octet-stream" },
+    });
+  });
 
-  await expect(extractArticle("https://cdn.example.com/huge")).rejects.toThrow(
+  await expect(extractArticle("https://cdn.example.com/huge", fetcher)).rejects.toThrow(
     "This PDF exceeds Reader’s 64 MiB limit.",
   );
   expect(pulls).toBeLessThan(maxPulls);
 });
 
 test("reports the HTTP status when a document URL fails", async () => {
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(async () => new Response("missing", { status: 404 })),
-  );
+  const fetcher = vi.fn(async () => new Response("missing", { status: 404 }));
 
-  await expect(extractArticle("https://example.com/missing")).rejects.toThrow(
+  await expect(extractArticle("https://example.com/missing", fetcher)).rejects.toThrow(
     "Request failed with error code 404",
   );
 });

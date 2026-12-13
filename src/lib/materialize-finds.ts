@@ -1,6 +1,18 @@
 import { extractArticle, type ExtractedArticle } from "./extract-article";
 import { normalizeSourceUrl } from "../../shared/settings";
 
+export type MaterializeFindItem = string | { url: string; score?: number };
+
+export type MaterializedArticle = ReturnType<typeof toConvexArticle> & {
+  score?: number;
+};
+
+export type MaterializeFindsOptions = {
+  knownUrls?: Iterable<string>;
+  scores?: Map<string, number> | Record<string, number>;
+  extract?: (url: string) => Promise<ExtractedArticle>;
+};
+
 export function uniqueFindUrls(urls: string[]): string[] {
   const seen = new Set<string>();
   const unique: string[] = [];
@@ -32,24 +44,30 @@ export function toConvexArticle(article: ExtractedArticle) {
 }
 
 export async function materializeFinds(
-  urls: string[],
-  save: (
-    article: ReturnType<typeof toConvexArticle>,
-  ) => Promise<{ added: boolean }>,
+  items: MaterializeFindItem[],
+  save: (article: MaterializedArticle) => Promise<{ added: boolean }>,
+  options?: MaterializeFindsOptions,
 ): Promise<number> {
-  const queue = uniqueFindUrls(urls);
+  const known = buildKnownUrlSet(options?.knownUrls);
+  const scoreMap = buildScoreMap(options?.scores);
+  const queue = buildMaterializeQueue(items, known, scoreMap);
+  const extractor = options?.extract ?? extractArticle;
+
   let added = 0;
   const workers = Math.min(4, queue.length);
 
   async function worker() {
     for (;;) {
-      const url = queue.shift();
-      if (!url) {
+      const next = queue.shift();
+      if (!next) {
         return;
       }
       try {
-        const extracted = await extractArticle(url);
-        const result = await save(toConvexArticle(extracted));
+        const extracted = await extractor(next.url);
+        const article = toConvexArticle(extracted);
+        const payload: MaterializedArticle =
+          next.score !== undefined ? { ...article, score: next.score } : article;
+        const result = await save(payload);
         if (result.added) {
           added += 1;
         }
@@ -64,4 +82,88 @@ export async function materializeFinds(
 
   await Promise.all(Array.from({ length: workers }, () => worker()));
   return added;
+}
+
+function buildKnownUrlSet(knownUrls: Iterable<string> | undefined): Set<string> {
+  const known = new Set<string>();
+  if (!knownUrls) {
+    return known;
+  }
+  for (const raw of knownUrls) {
+    const trimmed = raw.trim();
+    if (!trimmed) {
+      continue;
+    }
+    known.add(trimmed);
+    const normalized = normalizeSourceUrl(trimmed);
+    if (normalized.ok) {
+      known.add(normalized.source.url);
+    }
+  }
+  return known;
+}
+
+function buildScoreMap(
+  scores: Map<string, number> | Record<string, number> | undefined,
+): Map<string, number> {
+  const result = new Map<string, number>();
+  if (!scores) {
+    return result;
+  }
+  const entries =
+    scores instanceof Map ? scores.entries() : Object.entries(scores);
+  for (const [rawUrl, score] of entries) {
+    if (!Number.isFinite(score)) {
+      continue;
+    }
+    const normalized = normalizeSourceUrl(rawUrl);
+    if (normalized.ok) {
+      result.set(normalized.source.url, score);
+    } else if (rawUrl.trim()) {
+      result.set(rawUrl.trim(), score);
+    }
+  }
+  return result;
+}
+
+function buildMaterializeQueue(
+  items: MaterializeFindItem[],
+  known: Set<string>,
+  scoreMap: Map<string, number>,
+): Array<{ url: string; score?: number }> {
+  const queue: Array<{ url: string; score?: number }> = [];
+  const byUrl = new Map<string, { url: string; score?: number }>();
+
+  for (const item of items) {
+    const rawUrl = typeof item === "string" ? item : item.url;
+    const explicitScore =
+      typeof item === "string" ? undefined : item.score;
+    const normalized = normalizeSourceUrl(rawUrl);
+    if (!normalized.ok) {
+      continue;
+    }
+    const url = normalized.source.url;
+    if (known.has(url)) {
+      continue;
+    }
+
+    const score =
+      explicitScore !== undefined && Number.isFinite(explicitScore)
+        ? explicitScore
+        : scoreMap.get(url);
+
+    const existing = byUrl.get(url);
+    if (existing) {
+      if (existing.score === undefined && score !== undefined) {
+        existing.score = score;
+      }
+      continue;
+    }
+
+    const entry = { url, ...(score !== undefined ? { score } : {}) };
+    byUrl.set(url, entry);
+    queue.push(entry);
+  }
+
+  return queue;
 }
