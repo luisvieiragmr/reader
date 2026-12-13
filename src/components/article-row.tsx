@@ -113,29 +113,37 @@ export function ArticleRow({
     .join(" · ");
   const [saved, setSaved] = useState(Boolean(article.saved));
   const [saving, setSaving] = useState(false);
+  const showBookmark = !article.url?.startsWith("urn:reader:");
+  const showDismiss = Boolean(findId && onDismiss && !saved);
 
   async function onSave() {
-    if (saving || saved) {
+    if (saving || saved || !showBookmark) {
       return;
     }
     setSaved(true);
-    if (findId) {
-      setSaving(true);
-      const result = await saveFindAction(findId, article.url);
-      setSaving(false);
-      if ("error" in result || !result.id) {
-        setSaved(false);
-      }
-      return;
-    }
-    if (!article.url || article.url.startsWith("urn:reader:")) {
+    if (!findId && !article.url) {
       return;
     }
     setSaving(true);
-    const result = await saveArticleUrl(article.url);
-    setSaving(false);
-    if ("error" in result) {
+    try {
+      if (findId) {
+        const result = await saveFindAction(findId, article.url);
+        if ("error" in result || !result.id) {
+          setSaved(false);
+        }
+        return;
+      }
+      if (!article.url) {
+        return;
+      }
+      const result = await saveArticleUrl(article.url);
+      if ("error" in result) {
+        setSaved(false);
+      }
+    } catch {
       setSaved(false);
+    } finally {
+      setSaving(false);
     }
   }
 
@@ -197,34 +205,38 @@ export function ArticleRow({
           {rowContent}
         </Link>
       )}
-      <HStack gap={1} vAlign="center" className="mt-0.5 shrink-0">
-        <button
-          type="button"
-          className="queue-focus queue-chrome-icon"
-          aria-label={saved ? `Saved ${title}` : `Save ${title}`}
-          aria-pressed={saved}
-          data-active={saved || undefined}
-          disabled={pending || saving}
-          onClick={onSave}
-        >
-          <Bookmark
-            className="size-3.5"
-            strokeWidth={1.8}
-            fill={saved ? "currentColor" : "none"}
-          />
-        </button>
-        {findId && onDismiss && !saved ? (
-          <button
-            type="button"
-            className="queue-focus queue-chrome-icon"
-            aria-label={`Dismiss ${title}`}
-            disabled={pending || saving}
-            onClick={onDismiss}
-          >
-            <X className="size-3.5" strokeWidth={1.8} />
-          </button>
-        ) : null}
-      </HStack>
+      {showBookmark || showDismiss ? (
+        <HStack gap={1} vAlign="center" className="mt-0.5 shrink-0">
+          {showBookmark ? (
+            <button
+              type="button"
+              className="queue-focus queue-chrome-icon"
+              aria-label={saved ? `Saved ${title}` : `Save ${title}`}
+              aria-pressed={saved}
+              data-active={saved || undefined}
+              disabled={pending || saving}
+              onClick={onSave}
+            >
+              <Bookmark
+                className="size-3.5"
+                strokeWidth={1.8}
+                fill={saved ? "currentColor" : "none"}
+              />
+            </button>
+          ) : null}
+          {showDismiss ? (
+            <button
+              type="button"
+              className="queue-focus queue-chrome-icon"
+              aria-label={`Dismiss ${title}`}
+              disabled={pending || saving}
+              onClick={onDismiss}
+            >
+              <X className="size-3.5" strokeWidth={1.8} />
+            </button>
+          ) : null}
+        </HStack>
+      ) : null}
     </HStack>
   );
 }
