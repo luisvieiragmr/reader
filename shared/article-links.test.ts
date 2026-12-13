@@ -1,5 +1,9 @@
 import { expect, test } from "vitest";
-import { collectArticleLinks, matchesTopics } from "./article-links";
+import {
+  collectArticleLinks,
+  hasArticlePath,
+  matchesTopics,
+} from "./article-links";
 
 const sources = ["news.ycombinator.com", "lobste.rs", "engineeringblogs.xyz"];
 
@@ -178,4 +182,38 @@ test("custom source marked as aggregator via sourceKinds keeps outbound extracti
       title: "Async Rust cancellation patterns",
     },
   ]);
+});
+
+test("handles malformed percent-encoding in URL slugs without throwing URIError", () => {
+  const links = collectArticleLinks({
+    sourceHosts: ["example.com"],
+    topics: ["Rust"],
+    pages: [
+      {
+        url: "https://example.com/posts/100%-fast-rust",
+        title: "",
+      },
+    ],
+  });
+
+  expect(links).toEqual([
+    {
+      url: "https://example.com/posts/100%-fast-rust",
+      host: "example.com",
+      title: "100% fast rust",
+    },
+  ]);
+});
+
+test("hasArticlePath rejects pagination, tag, category, author, and feed paths at any depth", () => {
+  expect(hasArticlePath("https://example.com/blog/page/2")).toBe(false);
+  expect(hasArticlePath("https://example.com/blog/tag/rust")).toBe(false);
+  expect(hasArticlePath("https://example.com/blog/tags/rust/page/2")).toBe(false);
+  expect(hasArticlePath("https://example.com/en/blog/category/systems")).toBe(false);
+  expect(hasArticlePath("https://example.com/blog/author/alice")).toBe(false);
+  expect(hasArticlePath("https://example.com/blog/topic/databases")).toBe(false);
+  expect(hasArticlePath("https://example.com/blog/feed/rss")).toBe(false);
+
+  expect(hasArticlePath("https://example.com/blog/tag-systems-explained")).toBe(true);
+  expect(hasArticlePath("https://example.com/2026/how-to-build-an-rss-reader")).toBe(true);
 });

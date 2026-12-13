@@ -339,8 +339,14 @@ async function applySourceStatusUpdates(
     if (update.kind !== undefined) {
       patch.kind = update.kind;
     }
-    if ("feedUrl" in update) {
-      patch.feedUrl = update.feedUrl ?? undefined;
+    if (update.feedUrl === null) {
+      patch.feedUrl = undefined;
+    } else if (update.feedUrl !== undefined) {
+      const normalizedFeed = normalizeSourceUrl(update.feedUrl);
+      if (!normalizedFeed.ok) {
+        throw new ConvexError(normalizedFeed.error);
+      }
+      patch.feedUrl = normalizedFeed.source.url;
     }
     if (update.itemCount !== undefined) {
       patch.itemCount = update.itemCount;

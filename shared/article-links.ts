@@ -393,7 +393,7 @@ export function hasArticlePath(url: string): boolean {
   if (INDEX_SEGMENTS.has(last)) {
     return false;
   }
-  if (parts.length === 2 && NON_ARTICLE_PREFIXES.has(parts[0].toLowerCase())) {
+  if (parts.some((part) => NON_ARTICLE_PREFIXES.has(part.toLowerCase()))) {
     return false;
   }
   if (/\.(?:xml|rss|atom|json|css|js|ico|png|jpg|jpeg|svg|webp)$/i.test(last)) {
@@ -476,7 +476,13 @@ function titleForLink(
 
 function titleFromSlug(url: string): string {
   const segment = new URL(url).pathname.split("/").filter(Boolean).at(-1) ?? "";
-  return decodeURIComponent(segment)
+  let decoded = segment;
+  try {
+    decoded = decodeURIComponent(segment);
+  } catch {
+    // Keep raw segment when percent-encoding is malformed.
+  }
+  return decoded
     .replace(/\.[a-z0-9]+$/i, "")
     .replace(/[-_]+/g, " ");
 }

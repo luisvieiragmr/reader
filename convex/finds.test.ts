@@ -95,7 +95,7 @@ test("an extracted find opens as an article and stays out of the saved queue", a
   expect(finds[0]?.imageUrl).toBe("https://nolanlawson.com/image.jpg");
   expect(await user.query(api.finds.pending, {})).toEqual([]);
   expect(await user.query(api.articles.list, {})).toEqual([]);
-  expect((await user.query(api.articles.get, { id: stored.articleId }))?.title).toBe(
+  expect((await user.query(api.articles.get, { id: stored.articleId! }))?.title).toBe(
     "The AI cost of JavaScript frameworks",
   );
 
@@ -149,6 +149,29 @@ test("dismiss hides a find, enforces ownership, and prevents re-extraction from 
   const row = await t.run(async (ctx) => ctx.db.get("finds", find!._id));
   expect(row?.status).toBe("dismissed");
   expect(row?.title).toBe("SQLite Vec");
+
+  // Re-extracting a dismissed find must not mutate the existing article or insert one when absent.
+  expect(
+    (await user.query(api.articles.get, { id: stored.articleId! }))?.title,
+  ).toBe("SQLite Vec");
+
+  await user.mutation(api.finds.store, {
+    items: [{ url: "https://example.com/dismissed-unextracted", title: "Nope" }],
+  });
+  const [unextractedDismissed] = await user.query(api.finds.list, {});
+  await user.mutation(api.finds.dismiss, { id: unextractedDismissed!._id });
+  const skipped = await user.mutation(api.finds.storeExtracted, {
+    url: "https://example.com/dismissed-unextracted",
+    title: "Should Not Create Article",
+    bodyHtml: "<p>Nope</p>",
+    wordCount: 5,
+  });
+  expect(skipped).toEqual({ added: false, articleId: null });
+  expect(
+    await user.query(api.articles.getByUrl, {
+      url: "https://example.com/dismissed-unextracted",
+    }),
+  ).toBeNull();
 });
 
 test("save promotes an extracted find article with zero fetch and handles unextracted finds", async () => {
@@ -201,7 +224,7 @@ test("save promotes an extracted find article with zero fetch and handles unextr
     saved: true,
   });
 
-  // Re-extraction must not pull a saved find back to "new".
+  // Re-extraction must not pull a saved find back to "new" or overwrite the saved article.
   await user.mutation(api.finds.storeExtracted, {
     url: "https://overreacted.io/a-chain-reaction/",
     title: "A Chain Reaction v2",
@@ -213,12 +236,63 @@ test("save promotes an extracted find article with zero fetch and handles unextr
     ctx.db.get("finds", extractedFind._id),
   );
   expect(afterRerun?.status).toBe("saved");
+  const savedAfterRerun = await user.query(api.articles.get, {
+    id: extracted.articleId!,
+  });
+  expect(savedAfterRerun?.title).toBe("A Chain Reaction");
+  expect(savedAfterRerun?.bodyHtml).toBe("<p>Content</p>");
 
-  // Unextracted find marks saved and tells caller to fetch.
+  // Unextracted find stays "new" when needsFetch is true so a failed fallback fetch doesn't hide it.
   const fallback = await user.mutation(api.finds.save, {
     id: unextractedFind._id,
   });
   expect(fallback).toEqual({ articleId: null, needsFetch: true });
+  const stillListed = await user.query(api.finds.list, {});
+  expect(stillListed.map((f) => f._id)).toEqual([unextractedFind._id]);
+
+  // Once the caller fetches and saves the article, a second finds.save marks it saved and links articleId.
+  const fetchedId = await user.mutation(api.articles.save, {
+    url: "https://stripe.com/blog/payment-api-design",
+    title: "Payment API Design",
+    bodyHtml: "<p>Fetched</p>",
+    wordCount: 150,
+  });
+  const finalized = await user.mutation(api.finds.save, {
+    id: unextractedFind._id,
+  });
+  expect(finalized).toEqual({ articleId: fetchedId, needsFetch: false });
+  expect(await user.query(api.finds.list, {})).toEqual([]);
+
+  // Passing optional articleId works even when canonical URL differed from find.url, and rejects other users' articles.
+  await user.mutation(api.finds.store, {
+    items: [{ url: "https://short.example.com/go/1", title: "Redirected Find" }],
+  });
+  const [redirectedFind] = await user.query(api.finds.list, {});
+  const otherArticleId = await other.mutation(api.articles.save, {
+    url: "https://other.example.com/private",
+    title: "Other Private",
+    bodyHtml: "<p>Secret</p>",
+    wordCount: 10,
+  });
+  expect(
+    await user.mutation(api.finds.save, {
+      id: redirectedFind!._id,
+      articleId: otherArticleId,
+    }),
+  ).toEqual({ articleId: null, needsFetch: true });
+
+  const canonicalId = await user.mutation(api.articles.save, {
+    url: "https://canonical.example.com/posts/full-story",
+    title: "Full Story",
+    bodyHtml: "<p>Full</p>",
+    wordCount: 120,
+  });
+  expect(
+    await user.mutation(api.finds.save, {
+      id: redirectedFind!._id,
+      articleId: canonicalId,
+    }),
+  ).toEqual({ articleId: canonicalId, needsFetch: false });
   expect(await user.query(api.finds.list, {})).toEqual([]);
 });
 
@@ -232,8 +306,13 @@ test("knownUrls returns normalized URLs across all find statuses and saved artic
     items: [
       { url: "https://www.example.com/new-post", title: "New" },
       { url: "https://example.com/dismissed-post", title: "Dismissed" },
-      { url: "https://example.com/saved-find", title: "Saved Find" },
     ],
+  });
+  await user.mutation(api.finds.storeExtracted, {
+    url: "https://example.com/saved-find",
+    title: "Saved Find",
+    bodyHtml: "<p>Saved find</p>",
+    wordCount: 10,
   });
   const finds = await user.query(api.finds.list, {});
   await user.mutation(api.finds.dismiss, {
@@ -288,9 +367,14 @@ test("hostAffinity scores saved/dismissed finds and finished articles per user",
   const other = asUser(t, "user_b");
   const userId = "https://clerk.example.com|user_a";
 
+  await user.mutation(api.finds.storeExtracted, {
+    url: "https://good.dev/1",
+    title: "Good 1",
+    bodyHtml: "<p>Good</p>",
+    wordCount: 10,
+  });
   await user.mutation(api.finds.store, {
     items: [
-      { url: "https://good.dev/1", title: "Good 1" },
       { url: "https://bad.dev/1", title: "Bad 1" },
       { url: "https://neutral.dev/1", title: "Neutral 1" },
     ],
@@ -366,4 +450,25 @@ test("list sorts new finds by score desc, publishedAt desc, then creation time a
   expect(listed[0]?.score).toBe(0.99);
   expect(listed[1]?.title).toBe("Article 2");
   expect(listed[2]?.title).toBe("Article 1");
+});
+
+test("pending returns newer unextracted finds even when 20+ older finds are already materialized", async () => {
+  const t = convexTest(schema, modules);
+  const user = asUser(t, "user_a");
+
+  for (let i = 0; i < 22; i += 1) {
+    await user.mutation(api.finds.storeExtracted, {
+      url: `https://example.com/materialized-${i}`,
+      title: `Materialized ${i}`,
+      bodyHtml: "<p>Body</p>",
+      wordCount: 50,
+    });
+  }
+  await user.mutation(api.finds.store, {
+    items: [{ url: "https://example.com/fresh-pending", title: "Fresh Pending" }],
+  });
+
+  expect(await user.query(api.finds.pending, {})).toEqual([
+    "https://example.com/fresh-pending",
+  ]);
 });

@@ -1,6 +1,6 @@
 import type { Id } from "./_generated/dataModel";
 import type { MutationCtx } from "./_generated/server";
-import { MIN_SUPPORT } from "../shared/research-signals";
+import { MIN_SUPPORT, rankSignals } from "../shared/research-signals";
 
 const HOUR_MS = 60 * 60 * 1000;
 const IDLE_SIGNAL_CHECK_LIMIT = 20;
@@ -90,13 +90,14 @@ export async function recordSignal(ctx: MutationCtx, input: SignalInput) {
       .withIndex("by_user_and_windowStart_and_article", (q) =>
         q.eq("userId", input.userId).gte("windowStart", since),
       )
+      .order("desc")
       .take(IDLE_SIGNAL_CHECK_LIMIT);
-    const distinctArticles = new Set(recentSignals.map((row) => row.articleId));
+    const qualifiedSignals = rankSignals(recentSignals);
     await ctx.db.patch("activity", activity._id, {
       idle: false,
       windowStart,
       researchDueAt:
-        distinctArticles.size >= MIN_SUPPORT
+        qualifiedSignals.length >= MIN_SUPPORT
           ? input.now
           : input.now + RESEARCH_INTERVAL_MS,
     });

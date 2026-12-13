@@ -84,7 +84,10 @@ export const dismiss = mutation({
 });
 
 export const save = mutation({
-  args: { id: v.id("finds") },
+  args: {
+    id: v.id("finds"),
+    articleId: v.optional(v.id("articles")),
+  },
   returns: v.object({
     articleId: v.union(v.id("articles"), v.null()),
     needsFetch: v.boolean(),
@@ -95,10 +98,34 @@ export const save = mutation({
     if (!row || row.userId !== userId) {
       throw new ConvexError("Find not found.");
     }
-    await ctx.db.patch("finds", row._id, { status: "saved" });
-    if (row.articleId) {
-      const promoted = await promoteArticleToSaved(ctx, userId, row.articleId);
+    const targetArticleId = args.articleId ?? row.articleId;
+    if (targetArticleId) {
+      const promoted = await promoteArticleToSaved(ctx, userId, targetArticleId);
       if (promoted) {
+        await ctx.db.patch("finds", row._id, {
+          status: "saved",
+          articleId: promoted,
+        });
+        return { articleId: promoted, needsFetch: false };
+      }
+    }
+    const existingArticle = await ctx.db
+      .query("articles")
+      .withIndex("by_user_and_url", (q) =>
+        q.eq("userId", userId).eq("url", row.url),
+      )
+      .unique();
+    if (existingArticle) {
+      const promoted = await promoteArticleToSaved(
+        ctx,
+        userId,
+        existingArticle._id,
+      );
+      if (promoted) {
+        await ctx.db.patch("finds", row._id, {
+          status: "saved",
+          articleId: promoted,
+        });
         return { articleId: promoted, needsFetch: false };
       }
     }
@@ -314,6 +341,7 @@ async function pendingUrls(ctx: QueryCtx | MutationCtx, userId: string) {
     .withIndex("by_user_and_status", (q) =>
       q.eq("userId", userId).eq("status", "new"),
     )
+    .order("desc")
     .take(MAX_FINDS);
   return rows.filter((row) => row.articleId === undefined).map((row) => row.url);
 }
@@ -339,18 +367,36 @@ async function storeExtractedFind(
   ctx: MutationCtx,
   userId: string,
   article: ExtractedArticleFields,
-): Promise<{ added: boolean; articleId: Id<"articles"> }> {
+): Promise<{ added: boolean; articleId: Id<"articles"> | null }> {
   const normalized = normalizeSourceUrl(article.url);
   if (!normalized.ok) {
     throw new ConvexError(normalized.error);
   }
+  const existing = await ctx.db
+    .query("finds")
+    .withIndex("by_user_and_url", (q) =>
+      q.eq("userId", userId).eq("url", normalized.source.url),
+    )
+    .unique();
+  if (existing && existing.status !== "new") {
+    return { added: false, articleId: existing.articleId ?? null };
+  }
+  const existingArticle = await ctx.db
+    .query("articles")
+    .withIndex("by_user_and_url", (q) =>
+      q.eq("userId", userId).eq("url", normalized.source.url),
+    )
+    .unique();
   const { score, ...articleFields } = article;
-  const articleId = await upsertArticle(
-    ctx,
-    userId,
-    { ...articleFields, url: normalized.source.url },
-    "found",
-  );
+  const articleId =
+    existingArticle && existingArticle.origin !== "found"
+      ? existingArticle._id
+      : await upsertArticle(
+          ctx,
+          userId,
+          { ...articleFields, url: normalized.source.url },
+          "found",
+        );
   const title = article.title.replace(/\s+/g, " ").trim().slice(0, 180);
   const excerpt =
     article.excerpt?.replace(/\s+/g, " ").trim().slice(0, 240) || undefined;
@@ -364,16 +410,8 @@ async function storeExtractedFind(
       : {}),
     ...(score !== undefined ? { score } : {}),
   };
-  const existing = await ctx.db
-    .query("finds")
-    .withIndex("by_user_and_url", (q) =>
-      q.eq("userId", userId).eq("url", normalized.source.url),
-    )
-    .unique();
   if (existing) {
-    if (existing.status === "new") {
-      await ctx.db.patch("finds", existing._id, display);
-    }
+    await ctx.db.patch("finds", existing._id, display);
     return { added: false, articleId };
   }
   await ctx.db.insert("finds", {
@@ -390,7 +428,7 @@ export const storeExtracted = mutation({
   args: extractedArticle,
   returns: v.object({
     added: v.boolean(),
-    articleId: v.id("articles"),
+    articleId: v.union(v.id("articles"), v.null()),
   }),
   handler: async (ctx, args) => {
     const userId = await requireUserId(ctx);
@@ -405,7 +443,7 @@ export const storeExtractedForUser = internalMutation({
   },
   returns: v.object({
     added: v.boolean(),
-    articleId: v.id("articles"),
+    articleId: v.union(v.id("articles"), v.null()),
   }),
   handler: async (ctx, args) => {
     return await storeExtractedFind(ctx, args.userId, args.article);

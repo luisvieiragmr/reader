@@ -5,6 +5,8 @@ import { BlockList, isIP } from "node:net";
 import { ArticleSizeError, MAX_PDF_BYTES, isPdfContentType, startsWithPdf } from "./article-document";
 
 const MAX_HTML_BYTES = 20 * 1024 * 1024;
+export const PUBLIC_ARTICLE_ACCEPT_HEADER =
+  "text/html,application/xhtml+xml,application/rss+xml,application/atom+xml,application/feed+json,application/xml;q=0.9,text/xml;q=0.9,application/pdf;q=0.9,*/*;q=0.8";
 
 const privateAddresses = new BlockList();
 for (const [address, prefix] of [
@@ -36,7 +38,7 @@ function requestDocument(url: URL, signal: AbortSignal): Promise<Response | URL>
       family: 4,
       signal,
       headers: {
-        accept: "text/html,application/xhtml+xml,application/pdf",
+        accept: PUBLIC_ARTICLE_ACCEPT_HEADER,
         "user-agent": "Mozilla/5.0 (compatible; Reader/0.1)",
       },
       lookup: (hostname, _options, callback) => {

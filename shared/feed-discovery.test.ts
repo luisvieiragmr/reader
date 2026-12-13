@@ -1,4 +1,5 @@
 import { expect, test } from "vitest";
+import { PUBLIC_ARTICLE_ACCEPT_HEADER } from "../src/lib/fetch-public-article";
 import {
   classifySource,
   discoverFeedLinks,
@@ -298,4 +299,164 @@ test("pollSourceFeeds auto-discovers feeds, filters stale items (>14d), and trac
     "https://stripe.com/blog",
     "https://broken.example.com/",
   ]);
+});
+
+test("fetchPublicArticle advertises RSS, Atom, JSON Feed, and XML MIME types in Accept header", () => {
+  expect(PUBLIC_ARTICLE_ACCEPT_HEADER).toBe(
+    "text/html,application/xhtml+xml,application/rss+xml,application/atom+xml,application/feed+json,application/xml;q=0.9,text/xml;q=0.9,application/pdf;q=0.9,*/*;q=0.8",
+  );
+});
+
+test("cached feedUrl throwing falls back to homepage re-discovery and updates or clears dead feedUrl", async () => {
+  const newFeed = `<rss version="2.0"><channel><item>
+    <title>Moved Feed Post</title>
+    <link>https://moved.example.com/posts/new-feed</link>
+    <pubDate>Fri, 12 Dec 2026 08:00:00 GMT</pubDate>
+  </item></channel></rss>`;
+
+  const fetcher = async (url: string): Promise<Response> => {
+    if (url === "https://moved.example.com/old-rss.xml") {
+      // Simulates fetchPublicArticle rejecting on HTTP 404/410
+      throw new Error("The publisher could not serve that article.");
+    }
+    if (url === "https://moved.example.com/") {
+      return new Response(
+        `<html><head><link rel="alternate" type="application/rss+xml" href="/new-rss.xml" /></head><body>Home</body></html>`,
+        { status: 200 },
+      );
+    }
+    if (url === "https://moved.example.com/new-rss.xml") {
+      return new Response(newFeed, { status: 200 });
+    }
+    if (url === "https://deadfeed.example.com/gone.xml") {
+      throw new Error("The publisher could not serve that article.");
+    }
+    if (url === "https://deadfeed.example.com/") {
+      return new Response(
+        `<html><head><link rel="alternate" type="application/rss+xml" href="/still-broken.xml" /></head><body>Home</body></html>`,
+        { status: 200 },
+      );
+    }
+    if (url === "https://deadfeed.example.com/still-broken.xml") {
+      throw new Error("The publisher could not serve that article.");
+    }
+    throw new Error(`Unexpected URL: ${url}`);
+  };
+
+  const result = await pollSourceFeeds({
+    now: NOW,
+    sources: [
+      {
+        url: "https://moved.example.com/",
+        host: "moved.example.com",
+        kind: "publication",
+        feedUrl: "https://moved.example.com/old-rss.xml",
+      },
+      {
+        url: "https://deadfeed.example.com/",
+        host: "deadfeed.example.com",
+        kind: "publication",
+        feedUrl: "https://deadfeed.example.com/gone.xml",
+      },
+    ],
+    fetcher,
+  });
+
+  expect(result.items.map((item) => item.url)).toEqual([
+    "https://moved.example.com/posts/new-feed",
+  ]);
+  expect(result.sourceUpdates).toEqual([
+    {
+      url: "https://moved.example.com/",
+      kind: "publication",
+      feedUrl: "https://moved.example.com/new-rss.xml",
+      lastFetchedAt: NOW,
+      itemCount: 1,
+    },
+    {
+      url: "https://deadfeed.example.com/",
+      kind: "publication",
+      feedUrl: null,
+      lastFetchedAt: NOW,
+      itemCount: 0,
+    },
+  ]);
+  expect(result.feedlessSources.map((s) => s.url)).toEqual([
+    "https://deadfeed.example.com/",
+  ]);
+});
+
+test("does not cache a broken discovered feed link when all discovered feeds fail", async () => {
+  const fetcher = async (url: string): Promise<Response> => {
+    if (url === "https://brokenfeed.example.com/") {
+      return new Response(
+        `<html><head>
+          <link rel="alternate" type="application/rss+xml" href="/broken-1.xml" />
+          <link rel="alternate" type="application/atom+xml" href="/broken-2.xml" />
+        </head><body><main><a href="/posts/one">One</a></main></body></html>`,
+        { status: 200 },
+      );
+    }
+    if (url === "https://brokenfeed.example.com/broken-1.xml") {
+      return new Response("<html>Not a feed</html>", { status: 200 });
+    }
+    throw new Error("The publisher could not serve that article.");
+  };
+
+  const result = await pollSourceFeeds({
+    now: NOW,
+    sources: [{ url: "https://brokenfeed.example.com/", host: "brokenfeed.example.com" }],
+    fetcher,
+  });
+
+  expect(result.items).toEqual([]);
+  expect(result.sourceUpdates).toEqual([
+    {
+      url: "https://brokenfeed.example.com/",
+      kind: "publication",
+      lastFetchedAt: NOW,
+      itemCount: 0,
+    },
+  ]);
+  expect("feedUrl" in result.sourceUpdates[0]!).toBe(false);
+  expect(result.feedlessSources.map((s) => s.url)).toEqual([
+    "https://brokenfeed.example.com/",
+  ]);
+});
+
+test("keeps aggregator classification for known aggregator hosts even on direct RSS URLs", async () => {
+  const hnRss = `<rss version="2.0"><channel><item>
+    <title>Fast SQLite</title>
+    <link>https://systems.dev/posts/fast-sqlite</link>
+    <pubDate>Fri, 12 Dec 2026 08:00:00 GMT</pubDate>
+  </item></channel></rss>`;
+
+  expect(
+    classifySource({ url: "https://news.ycombinator.com/rss", content: hnRss }),
+  ).toBe("aggregator");
+
+  const result = await pollSourceFeeds({
+    now: NOW,
+    sources: [{ url: "https://news.ycombinator.com/rss", host: "news.ycombinator.com" }],
+    fetcher: async () => new Response(hnRss, { status: 200 }),
+  });
+
+  expect(result.sourceUpdates[0]).toEqual({
+    url: "https://news.ycombinator.com/rss",
+    kind: "aggregator",
+    feedUrl: "https://news.ycombinator.com/rss",
+    lastFetchedAt: NOW,
+    itemCount: 1,
+  });
+});
+
+test("handles malformed percent-encoding in untitled feed item URLs without throwing", () => {
+  const rss = `<rss version="2.0"><channel><item>
+    <link>https://example.com/posts/100%-fast-parser</link>
+    <pubDate>Fri, 12 Dec 2026 08:00:00 GMT</pubDate>
+  </item></channel></rss>`;
+
+  const items = parseFeed(rss, "https://example.com/");
+  expect(items).toHaveLength(1);
+  expect(items[0]?.title).toBe("100% fast parser");
 });

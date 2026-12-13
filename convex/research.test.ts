@@ -314,6 +314,51 @@ test("an idle user with fewer than 2 distinct recent articles waits 24h on wakeu
   });
 });
 
+test("an idle user opening a 2nd article at 0% progress waits 24h instead of looping immediately", async () => {
+  const { t, user } = setup();
+  await user.mutation(api.articles.save, saved(1));
+  const found2 = await insertArticle(t, 2, "found");
+  const found3 = await insertArticle(t, 3, "found");
+  const claimedAt = T0 + DAY;
+  const run = await claim(t, claimedAt);
+  await t.mutation(internal.research.complete, { ...run, status: "skipped" });
+
+  // Bare open (0% progress) does not qualify in rankSignals, so it must NOT arm immediately.
+  const openAt = claimedAt + DAY;
+  vi.setSystemTime(openAt);
+  await user.mutation(api.engagement.record, {
+    articleId: found2,
+    opened: true,
+    dwellMs: 0,
+    maxProgress: 0,
+  });
+  expect(await activity(t)).toMatchObject({
+    idle: false,
+    researchDueAt: near(openAt + DAY),
+  });
+
+  // Return to idle, then record a qualified read (>=10% progress) -> wakes immediately!
+  await t.run(async (ctx) => {
+    const act = await ctx.db
+      .query("activity")
+      .withIndex("by_user", (q) => q.eq("userId", userId))
+      .unique();
+    await ctx.db.patch("activity", act!._id, { idle: true });
+  });
+  const readAt = openAt + HOUR;
+  vi.setSystemTime(readAt);
+  await user.mutation(api.engagement.record, {
+    articleId: found3,
+    opened: true,
+    dwellMs: 5_000,
+    maxProgress: 25,
+  });
+  expect(await activity(t)).toMatchObject({
+    idle: false,
+    researchDueAt: near(readAt),
+  });
+});
+
 test("two briefs written on the same UTC day have unique URLs and never overwrite each other", async () => {
   const { t, user } = setup();
   await user.mutation(api.articles.save, saved(1));
