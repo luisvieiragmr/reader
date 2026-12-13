@@ -18,7 +18,7 @@ const isReaderApi = createRouteMatcher([
   "/api/chat",
   "/api/preferences",
   "/api/engagement",
-  "/api/finds",
+  "/api/finds(.*)",
   "/api/articles(.*)",
 ]);
 

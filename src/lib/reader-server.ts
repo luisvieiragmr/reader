@@ -10,14 +10,18 @@ import {
 import type {
   ArticleDetail,
   ArticleSummary,
+  BriefProvenance,
   FindSummary,
   Preferences,
 } from "@/lib/reader-api";
-import { searchFinds } from "../../shared/search-finds";
+import type { SourceFetchUpdate } from "../../shared/feed-discovery";
+import { searchFindsDetailed } from "../../shared/search-finds";
+import { normalizeSourceUrl } from "../../shared/settings";
 
 export type PreferenceInput = {
   topics: string[];
   enabled: boolean;
+  briefsEnabled?: boolean;
   urls: string[];
 };
 
@@ -26,6 +30,7 @@ export type FindInput = {
   title: string;
   excerpt?: string;
   publishedAt?: number;
+  score?: number;
 };
 
 export type ViewerSession =
@@ -63,14 +68,26 @@ export function parsePreferences(body: unknown): PreferenceInput {
     throw new HttpError("Invalid enabled flag.", 400);
   }
   if (
+    "briefsEnabled" in record &&
+    record.briefsEnabled !== undefined &&
+    typeof record.briefsEnabled !== "boolean"
+  ) {
+    throw new HttpError("Invalid briefs flag.", 400);
+  }
+  if (
     !Array.isArray(record.urls) ||
     !record.urls.every((url) => typeof url === "string")
   ) {
     throw new HttpError("Invalid links.", 400);
   }
+  const briefsEnabled =
+    typeof record.briefsEnabled === "boolean"
+      ? record.briefsEnabled
+      : undefined;
   return {
     topics: record.topics,
     enabled: record.enabled,
+    ...(briefsEnabled !== undefined ? { briefsEnabled } : {}),
     urls: record.urls,
   };
 }
@@ -128,11 +145,16 @@ export function parseFindItems(body: unknown): FindInput[] | null {
     const excerpt = typeof record.excerpt === "string" ? record.excerpt : undefined;
     const publishedAt =
       typeof record.publishedAt === "number" ? record.publishedAt : undefined;
+    const score =
+      typeof record.score === "number" && Number.isFinite(record.score)
+        ? record.score
+        : undefined;
     return {
       url: record.url,
       title: record.title,
       ...(excerpt ? { excerpt } : {}),
       ...(publishedAt !== undefined ? { publishedAt } : {}),
+      ...(score !== undefined ? { score } : {}),
     };
   });
 }
@@ -145,10 +167,50 @@ export async function openPendingFinds(
   convex: ConvexHttpClient,
 ): Promise<{ added: number }> {
   const pending = await convex.query(api.finds.pending, {});
-  const added = await materializeFinds(pending, (article) =>
-    convex.mutation(api.finds.storeExtracted, article),
+  if (pending.length === 0) {
+    return { added: 0 };
+  }
+  const added = await materializeFinds(
+    pending.map((url) => ({ url })),
+    (article) => convex.mutation(api.finds.storeExtracted, article),
   );
   return { added };
+}
+
+export async function dismissFind(
+  convex: ConvexHttpClient,
+  findId: string,
+): Promise<void> {
+  if (!findId.trim()) {
+    throw new HttpError("Invalid find.", 400);
+  }
+  await convex.mutation(api.finds.dismiss, {
+    id: findId as Id<"finds">,
+  });
+}
+
+export async function saveFind(
+  convex: ConvexHttpClient,
+  findId: string,
+  fallbackUrl?: string,
+): Promise<{ id: string | null }> {
+  if (!findId.trim()) {
+    throw new HttpError("Invalid find.", 400);
+  }
+  const result = await convex.mutation(api.finds.save, {
+    id: findId as Id<"finds">,
+  });
+  if (result.articleId) {
+    return { id: result.articleId };
+  }
+  if (result.needsFetch && fallbackUrl?.trim()) {
+    const saved = await saveSubmittedArticle(convex, { url: fallbackUrl });
+    await convex.mutation(api.finds.save, {
+      id: findId as Id<"finds">,
+    });
+    return { id: saved.id };
+  }
+  return { id: null };
 }
 
 export async function readArticles(
@@ -161,6 +223,21 @@ export async function readLatestBrief(
   convex: ConvexHttpClient,
 ): Promise<ArticleSummary | null> {
   return await convex.query(api.articles.latestBrief, {});
+}
+
+export async function readBriefs(
+  convex: ConvexHttpClient,
+): Promise<ArticleSummary[]> {
+  return await convex.query(api.articles.listBriefs, {});
+}
+
+export async function readBriefProvenance(
+  convex: ConvexHttpClient,
+  articleId: string,
+): Promise<BriefProvenance | null> {
+  return await convex.query(api.research.briefProvenance, {
+    articleId: articleId as Id<"articles">,
+  });
 }
 
 export async function readArticle(
@@ -255,31 +332,86 @@ export async function recordEngagement(
   await convex.mutation(api.engagement.record, parseEngagement(body));
 }
 
+function excludePendingUrls(
+  knownUrls: string[],
+  pendingUrls: string[],
+): string[] {
+  if (pendingUrls.length === 0) {
+    return knownUrls;
+  }
+  const pendingSet = new Set<string>();
+  for (const url of pendingUrls) {
+    pendingSet.add(url);
+    const normalized = normalizeSourceUrl(url);
+    if (normalized.ok) {
+      pendingSet.add(normalized.source.url);
+    }
+  }
+  return knownUrls.filter((url) => {
+    if (pendingSet.has(url)) {
+      return false;
+    }
+    const normalized = normalizeSourceUrl(url);
+    return !(normalized.ok && pendingSet.has(normalized.source.url));
+  });
+}
+
+function toSourceStatusUpdates(updates: SourceFetchUpdate[]) {
+  return updates.map((update) => ({
+    url: update.url,
+    kind: update.kind,
+    feedUrl: update.feedUrl ?? null,
+    lastFetchedAt: update.lastFetchedAt,
+    lastError: update.lastError ?? null,
+    itemCount: update.itemCount,
+  }));
+}
+
 async function searchAndStore(convex: ConvexHttpClient): Promise<number> {
   const apiKey = process.env.EXA_API_KEY;
   if (!apiKey) {
     throw new Error("EXA_API_KEY is missing.");
   }
+  const openaiApiKey = process.env.OPENAI_API_KEY;
   const settings = await convex.query(api.settings.get, {});
   if (settings.topics.length === 0 || settings.sources.length === 0) {
     throw new Error("Add topics and links, then save them.");
   }
-  const articles = await searchFinds({
+  const [knownUrls, hostAffinity, pending] = await Promise.all([
+    convex.query(api.finds.knownUrls, {}),
+    convex.query(api.finds.hostAffinity, {}),
+    convex.query(api.finds.pending, {}),
+  ]);
+  const result = await searchFindsDetailed({
     apiKey,
+    ...(openaiApiKey ? { openaiApiKey } : {}),
     topics: settings.topics,
     sources: settings.sources,
+    hostAffinity,
   });
-  const pending = await convex.query(api.finds.pending, {});
+  if (result.sourceUpdates.length > 0) {
+    await convex.mutation(api.settings.recordSourceStatus, {
+      updates: toSourceStatusUpdates(result.sourceUpdates),
+    });
+  }
+  const filteredKnownUrls = excludePendingUrls(knownUrls, pending);
   return await materializeFinds(
-    [...articles.map((article) => article.url), ...pending],
+    [
+      ...result.articles.map((article) => ({
+        url: article.url,
+        score: article.score,
+      })),
+      ...pending.map((url) => ({ url })),
+    ],
     (article) => convex.mutation(api.finds.storeExtracted, article),
+    { knownUrls: filteredKnownUrls },
   );
 }
 
 export async function collectSearch(
   convex: ConvexHttpClient,
   options: { force: boolean },
-): Promise<{ added: number; scheduled: boolean }> {
+): Promise<{ added: number; scheduled: boolean; async: boolean }> {
   if (options.force && process.env.NODE_ENV !== "development") {
     throw new HttpError(
       "Finding articles by hand is only available in development.",
@@ -287,23 +419,10 @@ export async function collectSearch(
     );
   }
   if (!options.force) {
-    const claim = await convex.mutation(api.settings.claimSearch, {});
-    if (!claim.scheduled || claim.nextRunAt === null) {
-      return { added: 0, scheduled: false };
-    }
-    try {
-      const added = await searchAndStore(convex);
-      return { added, scheduled: true };
-    } catch (error) {
-      await convex
-        .mutation(api.settings.noteSearchFailure, {
-          expectedNextRunAt: claim.nextRunAt,
-        })
-        .catch(() => undefined);
-      throw error;
-    }
+    const claim = await convex.mutation(api.settings.claimCollect, {});
+    return { added: 0, scheduled: claim.scheduled, async: true };
   }
 
   const added = await searchAndStore(convex);
-  return { added, scheduled: true };
+  return { added, scheduled: true, async: false };
 }

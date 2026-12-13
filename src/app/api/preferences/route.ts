@@ -53,6 +53,7 @@ export async function DELETE(request: Request): Promise<Response> {
     return Response.json({
       topics: [],
       enabled: false,
+      briefsEnabled: false,
       nextRunAt: null,
       sources: [],
       persisted: false,

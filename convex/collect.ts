@@ -1,7 +1,12 @@
 "use node";
 
 import { v } from "convex/values";
-import { COLLECT_RETRY_MS, type SourceLink } from "../shared/settings";
+import type { SourceFetchUpdate } from "../shared/feed-discovery";
+import {
+  COLLECT_RETRY_MS,
+  normalizeSourceUrl,
+  type SourceLink,
+} from "../shared/settings";
 import { internal } from "./_generated/api";
 import type { ActionCtx } from "./_generated/server";
 import { env, internalAction } from "./_generated/server";
@@ -34,7 +39,7 @@ export const runForUser = internalAction({
       if (!user) {
         return null;
       }
-      await collectUser(ctx, user, apiKey);
+      await collectUser(ctx, user, apiKey, env.OPENAI_API_KEY);
     } catch (error) {
       console.error(
         "Collect finds failed",
@@ -50,23 +55,87 @@ export const runForUser = internalAction({
   },
 });
 
-async function collectUser(ctx: ActionCtx, user: CollectUser, apiKey: string) {
-  const { searchFinds } = await import("../shared/search-finds");
-  const { materializeFinds } = await import("../src/lib/materialize-finds");
-  const articles = await searchFinds({
+function excludePendingUrls(
+  knownUrls: string[],
+  pendingUrls: string[],
+): string[] {
+  if (pendingUrls.length === 0) {
+    return knownUrls;
+  }
+  const pendingSet = new Set<string>();
+  for (const url of pendingUrls) {
+    pendingSet.add(url);
+    const normalized = normalizeSourceUrl(url);
+    if (normalized.ok) {
+      pendingSet.add(normalized.source.url);
+    }
+  }
+  return knownUrls.filter((url) => {
+    if (pendingSet.has(url)) {
+      return false;
+    }
+    const normalized = normalizeSourceUrl(url);
+    return !(normalized.ok && pendingSet.has(normalized.source.url));
+  });
+}
+
+function toSourceStatusUpdates(updates: SourceFetchUpdate[]) {
+  return updates.map((update) => ({
+    url: update.url,
+    kind: update.kind,
+    feedUrl: update.feedUrl ?? null,
+    lastFetchedAt: update.lastFetchedAt,
+    lastError: update.lastError ?? null,
+    itemCount: update.itemCount,
+  }));
+}
+
+async function collectUser(
+  ctx: ActionCtx,
+  user: CollectUser,
+  apiKey: string,
+  openaiApiKey?: string,
+) {
+  const [{ searchFindsDetailed }, { materializeFinds }] = await Promise.all([
+    import("../shared/search-finds"),
+    import("../src/lib/materialize-finds"),
+  ]);
+  const [knownUrls, hostAffinity, pending]: [
+    string[],
+    Record<string, number>,
+    string[],
+  ] = await Promise.all([
+    ctx.runQuery(internal.finds.knownUrlsForUser, { userId: user.userId }),
+    ctx.runQuery(internal.finds.hostAffinityForUser, { userId: user.userId }),
+    ctx.runQuery(internal.finds.pendingForUser, { userId: user.userId }),
+  ]);
+  const result = await searchFindsDetailed({
     apiKey,
+    ...(openaiApiKey ? { openaiApiKey } : {}),
     topics: user.topics,
     sources: user.sources,
+    hostAffinity,
   });
-  const pending = await ctx.runQuery(internal.finds.pendingForUser, {
-    userId: user.userId,
-  });
+  if (result.sourceUpdates.length > 0) {
+    await ctx.runMutation(internal.settings.recordSourceStatusForUser, {
+      userId: user.userId,
+      updates: toSourceStatusUpdates(result.sourceUpdates),
+    });
+  }
+  const filteredKnownUrls = excludePendingUrls(knownUrls, pending);
   await materializeFinds(
-    [...articles.map((article) => article.url), ...pending],
+    [
+      ...result.articles.map((article) => ({
+        url: article.url,
+        score: article.score,
+      })),
+      ...pending.map((url) => ({ url })),
+    ],
     (article) =>
       ctx.runMutation(internal.finds.storeExtractedForUser, {
         userId: user.userId,
         article,
       }),
+    { knownUrls: filteredKnownUrls },
   );
 }

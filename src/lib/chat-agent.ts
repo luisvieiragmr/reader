@@ -26,6 +26,7 @@ export function chatAgent(convex: ConvexHttpClient, preferences: Preferences) {
     topics: preferences.topics,
     urls: preferences.sources.map((source) => source.url),
     enabled: preferences.enabled,
+    briefsEnabled: preferences.briefsEnabled,
   };
 
   return new ToolLoopAgent({
@@ -44,7 +45,7 @@ If persisted is false:
 
 If persisted is true:
 - To find saved articles, call searchQueue. It matches title, author, or source.
-- To change topics, sources, or collecting, call savePreferences with the full replacement. Keep fields they did not mention.
+- To change topics, sources, collecting, or briefs, call savePreferences with the full replacement. Keep fields they did not mention.
 - Do not invent articles. If searchQueue returns no matches, say so.
 
 Topics are short phrases, at most 30, each at most 48 characters. Sources are http(s) links, at most ${MAX_SOURCES}.`,
@@ -73,11 +74,13 @@ Topics are short phrases, at most 30, each at most 48 characters. Sources are ht
         },
       }),
       savePreferences: tool({
-        description: "Replace topics, source urls, and the collect switch.",
+        description:
+          "Replace topics, source urls, the collect switch, and optionally the briefs switch.",
         inputSchema: z.object({
           topics: z.array(z.string()),
           urls: z.array(z.string()),
           enabled: z.boolean(),
+          briefsEnabled: z.boolean().optional(),
         }),
         execute: async (input) => {
           const prepared = preparePreferences(input);
@@ -98,6 +101,7 @@ Topics are short phrases, at most 30, each at most 48 characters. Sources are ht
               topics: saved.topics,
               urls: saved.sources.map((source) => source.url),
               enabled: saved.enabled,
+              briefsEnabled: saved.briefsEnabled,
             };
           } catch (error) {
             return {
@@ -120,7 +124,15 @@ function preparePreferences(input: {
   topics: string[];
   urls: string[];
   enabled: boolean;
-}): { topics: string[]; urls: string[]; enabled: boolean } | { error: string } {
+  briefsEnabled?: boolean;
+}):
+  | {
+      topics: string[];
+      urls: string[];
+      enabled: boolean;
+      briefsEnabled?: boolean;
+    }
+  | { error: string } {
   const topics = normalizeTopics(input.topics);
   if (!topics.ok) {
     return { error: topics.error };
@@ -147,5 +159,12 @@ function preparePreferences(input: {
   if (urls.length > MAX_SOURCES) {
     return { error: `Add at most ${MAX_SOURCES} links.` };
   }
-  return { topics: topics.topics, urls, enabled: input.enabled };
+  return {
+    topics: topics.topics,
+    urls,
+    enabled: input.enabled,
+    ...(input.briefsEnabled !== undefined
+      ? { briefsEnabled: input.briefsEnabled }
+      : {}),
+  };
 }

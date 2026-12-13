@@ -1,3 +1,7 @@
+import type { SourceKind, SourceLink } from "../../shared/settings";
+
+export type { SourceKind, SourceLink };
+
 export class ApiError extends Error {
   readonly status: number;
 
@@ -7,11 +11,10 @@ export class ApiError extends Error {
   }
 }
 
-export type SourceLink = { url: string; host: string };
-
 export type Preferences = {
   topics: string[];
   enabled: boolean;
+  briefsEnabled: boolean;
   nextRunAt: number | null;
   sources: SourceLink[];
   persisted: boolean;
@@ -45,7 +48,18 @@ export type FindSummary = {
   publishedAt?: number;
   imageUrl?: string;
   articleId?: string;
+  score?: number;
   status: "new" | "saved" | "dismissed";
+};
+
+export type BriefProvenance = {
+  subject: string;
+  supportArticles: Array<{
+    _id: string;
+    title: string;
+    url: string;
+    source?: string;
+  }>;
 };
 
 export async function readerApi<T>(path: string, init?: RequestInit): Promise<T> {

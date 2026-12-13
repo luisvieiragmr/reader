@@ -13,12 +13,12 @@ export const runForUser = internalAction({
   },
   returns: v.null(),
   handler: async (ctx, args) => {
-    const signals = await ctx.runQuery(internal.research.prepare, args);
-    if (signals === null) {
+    const context = await ctx.runQuery(internal.research.prepareContext, args);
+    if (context === null) {
       return null;
     }
     try {
-      if (signals.length < MIN_SUPPORT) {
+      if (context.disabled || context.signals.length < MIN_SUPPORT) {
         await ctx.runMutation(internal.research.complete, {
           ...args,
           status: "skipped",
@@ -34,7 +34,12 @@ export const runForUser = internalAction({
         throw new Error("EXA_API_KEY is missing.");
       }
       const { inferSubject } = await import("../shared/research-infer");
-      const inferred = await inferSubject({ apiKey: openaiKey, signals });
+      const inferred = await inferSubject({
+        apiKey: openaiKey,
+        signals: context.signals,
+        recentSubjects: context.recentSubjects,
+        topics: context.topics,
+      });
       if (!inferred) {
         await ctx.runMutation(internal.research.complete, {
           ...args,
@@ -42,14 +47,24 @@ export const runForUser = internalAction({
         });
         return null;
       }
+      const matchingSignals = context.signals.filter((signal) =>
+        inferred.supportIds.includes(signal.articleId),
+      );
+      const supportIds = matchingSignals.map((signal) => signal.articleId);
+      const supportArticles = matchingSignals.map((signal) => ({
+        title: signal.title,
+        url: signal.url,
+        ...(signal.source ? { source: signal.source } : {}),
+        ...(signal.excerpt ? { excerpt: signal.excerpt } : {}),
+      }));
       const { writeResearchArticle } = await import("../shared/research-search");
       const article = await writeResearchArticle({
         apiKey: exaKey,
         subject: inferred.subject,
+        supportArticles,
+        topics: context.topics,
+        recentSubjects: context.recentSubjects,
       });
-      const supportIds = signals
-        .filter((signal) => inferred.supportIds.includes(signal.articleId))
-        .map((signal) => signal.articleId);
       await ctx.runMutation(internal.research.complete, {
         ...args,
         status: "done",
