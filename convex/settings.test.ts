@@ -1,7 +1,7 @@
 /// <reference types="vite/client" />
 import { convexTest } from "convex-test";
-import { describe, expect, test } from "vitest";
-import { api } from "./_generated/api";
+import { afterEach, describe, expect, test, vi } from "vitest";
+import { api, internal } from "./_generated/api";
 import schema from "./schema";
 
 const modules = import.meta.glob("./**/*.ts");
@@ -20,6 +20,10 @@ function asUser(t: ReturnType<typeof convexTest>, subject = "user_a") {
   });
 }
 
+afterEach(() => {
+  vi.useRealTimers();
+});
+
 describe("digest settings", () => {
   test("creates, updates, and deletes preferences for the signed-in user", async () => {
     const t = convexTest(schema, modules);
@@ -31,6 +35,7 @@ describe("digest settings", () => {
       urls: ["https://lobste.rs/"],
     });
     expect(created.topics).toEqual(["AI"]);
+    expect(created.briefsEnabled).toBe(true);
     expect(await user.query(api.settings.exists, {})).toBe(true);
     await expect(
       user.mutation(api.settings.create, {
@@ -46,12 +51,14 @@ describe("digest settings", () => {
     });
     expect(updated.topics).toEqual(["Games"]);
     expect(updated.enabled).toBe(false);
+    expect(updated.briefsEnabled).toBe(false);
     expect(updated.sources).toEqual([]);
     await user.mutation(api.settings.remove, {});
     expect(await user.query(api.settings.exists, {})).toBe(false);
     expect(await user.query(api.settings.get, {})).toEqual({
       topics: [],
       enabled: false,
+      briefsEnabled: false,
       nextRunAt: null,
       sources: [],
     });
@@ -72,6 +79,7 @@ describe("digest settings", () => {
     expect(await user.query(api.settings.get, {})).toEqual({
       topics: [],
       enabled: false,
+      briefsEnabled: false,
       nextRunAt: null,
       sources: [],
     });
@@ -84,6 +92,7 @@ describe("digest settings", () => {
 
     expect(saved.topics).toEqual(["AI", "TypeScript", "Node.js"]);
     expect(saved.enabled).toBe(true);
+    expect(saved.briefsEnabled).toBe(true);
     expect(typeof saved.nextRunAt).toBe("number");
     expect(saved.sources).toEqual([
       { url: "https://lobste.rs/", host: "lobste.rs" },
@@ -96,26 +105,61 @@ describe("digest settings", () => {
     expect(await other.query(api.settings.get, {})).toEqual({
       topics: [],
       enabled: false,
+      briefsEnabled: false,
       nextRunAt: null,
       sources: [],
     });
   });
 
-  test("keeps the due time when the schedule does not change, and drops removed links", async () => {
+  test("preserves due time when unchanged, invalidates 4h cooldown when topics or sources change, and drops removed links", async () => {
+    vi.useFakeTimers();
+    const t0 = Date.parse("2026-11-13T10:00:00Z");
+    vi.setSystemTime(t0);
+
     const t = convexTest(schema, modules);
     const user = asUser(t);
-    const first = await user.mutation(api.settings.save, {
+    await user.mutation(api.settings.save, {
       topics: ["AI"],
       enabled: true,
       urls: ["https://lobste.rs/", "https://news.ycombinator.com/"],
     });
-    const second = await user.mutation(api.settings.save, {
+    // Claim collect so user enters 4h cooldown.
+    expect(await user.mutation(api.settings.claimCollect, {})).toEqual({
+      scheduled: true,
+    });
+    const cooldownNextRun = (await user.query(api.settings.get, {})).nextRunAt!;
+    expect(cooldownNextRun).toBeGreaterThanOrEqual(t0 + 4 * 60 * 60 * 1000);
+
+    // Saving identical topics and sources preserves cooldown.
+    vi.setSystemTime(t0 + 60_000);
+    const unchanged = await user.mutation(api.settings.save, {
+      topics: ["AI"],
+      enabled: true,
+      urls: ["https://lobste.rs/", "https://news.ycombinator.com/"],
+    });
+    expect(unchanged.nextRunAt).toBe(cooldownNextRun);
+
+    // Changing topics invalidates cooldown immediately.
+    const tEditTopics = t0 + 120_000;
+    vi.setSystemTime(tEditTopics);
+    const editedTopics = await user.mutation(api.settings.save, {
+      topics: ["AI", "React"],
+      enabled: true,
+      urls: ["https://lobste.rs/", "https://news.ycombinator.com/"],
+    });
+    expect(editedTopics.nextRunAt).toBeCloseTo(tEditTopics, -2);
+
+    // Re-enter cooldown, then change sources -> invalidates cooldown immediately.
+    await user.mutation(api.settings.claimCollect, {});
+    const tEditSources = t0 + 180_000;
+    vi.setSystemTime(tEditSources);
+    const editedSources = await user.mutation(api.settings.save, {
       topics: ["AI", "React"],
       enabled: true,
       urls: ["news.ycombinator.com"],
     });
-    expect(second.nextRunAt).toBe(first.nextRunAt);
-    expect(second.sources).toEqual([
+    expect(editedSources.nextRunAt).toBeCloseTo(tEditSources, -2);
+    expect(editedSources.sources).toEqual([
       { url: "https://news.ycombinator.com/", host: "news.ycombinator.com" },
     ]);
 
@@ -126,6 +170,51 @@ describe("digest settings", () => {
     });
     expect(paused.nextRunAt).toBeNull();
     expect(await user.query(api.settings.get, {})).toEqual(paused);
+  });
+
+  test("briefsEnabled defaults to enabled and can be toggled independently", async () => {
+    const t = convexTest(schema, modules);
+    const user = asUser(t);
+    const userId = `${identity.issuer}|user_a`;
+
+    // Legacy row without briefsEnabled falls back to enabled.
+    await t.run(async (ctx) => {
+      await ctx.db.insert("preferences", {
+        userId,
+        topics: ["AI"],
+        enabled: true,
+        nextRunAt: null,
+      });
+    });
+    expect((await user.query(api.settings.get, {})).briefsEnabled).toBe(true);
+
+    // Explicit briefsEnabled: false while enabled stays true.
+    const disabledBriefs = await user.mutation(api.settings.save, {
+      topics: ["AI"],
+      enabled: true,
+      briefsEnabled: false,
+      urls: [],
+    });
+    expect(disabledBriefs.briefsEnabled).toBe(false);
+
+    // Preserved when subsequent save omits briefsEnabled.
+    const afterTopicEdit = await user.mutation(api.settings.save, {
+      topics: ["AI", "Rust"],
+      enabled: true,
+      urls: [],
+    });
+    expect(afterTopicEdit.briefsEnabled).toBe(false);
+
+    // Can enable briefs even while finds enabled is false via saveForUser.
+    const enabledBriefs = await t.mutation(internal.settings.saveForUser, {
+      userId,
+      topics: ["AI", "Rust"],
+      enabled: false,
+      briefsEnabled: true,
+      urls: [],
+    });
+    expect(enabledBriefs.enabled).toBe(false);
+    expect(enabledBriefs.briefsEnabled).toBe(true);
   });
 
   test("rejects anonymous access, impersonation, and invalid links", async () => {
@@ -159,9 +248,14 @@ describe("digest settings", () => {
     ).rejects.toThrow("Add at most 30 topics.");
   });
 
-  test("claims a due homepage visit once within the 4 hour window", async () => {
+  test("claims a due homepage visit once within the 4 hour window and schedules collect", async () => {
+    vi.useFakeTimers();
+    const t0 = Date.parse("2026-11-13T10:00:00Z");
+    vi.setSystemTime(t0);
+
     const t = convexTest(schema, modules);
     const user = asUser(t);
+    const userId = `${identity.issuer}|user_a`;
     await user.mutation(api.settings.save, {
       topics: ["AI"],
       enabled: true,
@@ -175,10 +269,28 @@ describe("digest settings", () => {
       scheduled: false,
     });
     const settings = await user.query(api.settings.get, {});
-    expect(settings.nextRunAt).toBeGreaterThanOrEqual(before + 4 * 60 * 60 * 1000);
+    expect(settings.nextRunAt).toBeGreaterThanOrEqual(
+      before + 4 * 60 * 60 * 1000,
+    );
+
+    const scheduled = await t.run(async (ctx) =>
+      ctx.db.system.query("_scheduled_functions").take(10),
+    );
+    const collectJobs = scheduled.filter((job) =>
+      job.name.includes("collect"),
+    );
+    expect(collectJobs).toHaveLength(1);
+    expect(collectJobs[0]?.args[0]).toEqual({
+      userId,
+      expectedNextRunAt: settings.nextRunAt,
+    });
   });
 
   test("skips a visit that is not due, unsigned, disabled, or missing links", async () => {
+    vi.useFakeTimers();
+    const t0 = Date.parse("2026-11-13T10:00:00Z");
+    vi.setSystemTime(t0);
+
     const t = convexTest(schema, modules);
     await expect(t.mutation(api.settings.claimCollect, {})).rejects.toThrow(
       "Not authenticated",
@@ -206,18 +318,7 @@ describe("digest settings", () => {
     });
     expect((await user.query(api.settings.get, {})).nextRunAt).toBe(nextRunAt);
 
-    const dueAt = Date.now() - 1;
-    await t.run(async (ctx) => {
-      const row = await ctx.db
-        .query("preferences")
-        .withIndex("by_user", (q) => q.eq("userId", userId))
-        .unique();
-      if (!row) {
-        throw new Error("missing preferences");
-      }
-      await ctx.db.patch(row._id, { nextRunAt: dueAt });
-    });
-    await user.mutation(api.settings.save, {
+    const savedEmpty = await user.mutation(api.settings.save, {
       topics: ["AI"],
       enabled: true,
       urls: [],
@@ -225,7 +326,9 @@ describe("digest settings", () => {
     expect(await user.mutation(api.settings.claimCollect, {})).toEqual({
       scheduled: false,
     });
-    expect((await user.query(api.settings.get, {})).nextRunAt).toBe(dueAt);
+    expect((await user.query(api.settings.get, {})).nextRunAt).toBe(
+      savedEmpty.nextRunAt,
+    );
 
     await user.mutation(api.settings.save, {
       topics: ["AI"],
@@ -237,45 +340,115 @@ describe("digest settings", () => {
     });
   });
 
-  test("creates, updates, and deletes preferences for the signed-in user", async () => {
+  test("records source health metadata, clears lastError, and exposes metadata in get and forCollect", async () => {
+    vi.useFakeTimers();
+    const t0 = Date.parse("2026-11-13T10:00:00Z");
+    vi.setSystemTime(t0);
+
     const t = convexTest(schema, modules);
     const user = asUser(t);
-    expect(await user.query(api.settings.exists, {})).toBe(false);
-    const created = await user.mutation(api.settings.create, {
+    const other = asUser(t, "user_b");
+    const userId = `${identity.issuer}|user_a`;
+
+    await user.mutation(api.settings.save, {
       topics: ["AI"],
       enabled: true,
-      urls: ["https://lobste.rs/"],
+      urls: ["https://simonwillison.net/", "https://lobste.rs/"],
     });
-    expect(created.topics).toEqual(["AI"]);
-    expect(await user.query(api.settings.exists, {})).toBe(true);
+
     await expect(
-      user.mutation(api.settings.create, {
-        topics: ["AI"],
-        enabled: true,
-        urls: ["https://lobste.rs/"],
+      t.mutation(api.settings.recordSourceStatus, {
+        updates: [{ url: "https://simonwillison.net/", lastFetchedAt: t0 }],
       }),
-    ).rejects.toThrow("Preferences already exist.");
-    const updated = await user.mutation(api.settings.update, {
-      topics: ["Games"],
-      enabled: false,
-      urls: [],
-    });
-    expect(updated.topics).toEqual(["Games"]);
-    expect(updated.sources).toEqual([]);
-    await user.mutation(api.settings.remove, {});
-    expect(await user.query(api.settings.exists, {})).toBe(false);
-    expect(await user.query(api.settings.get, {})).toEqual({
-      topics: [],
-      enabled: false,
-      nextRunAt: null,
-      sources: [],
-    });
-    await expect(
-      user.mutation(api.settings.update, {
-        topics: ["AI"],
-        enabled: false,
-        urls: [],
+    ).rejects.toThrow("Not authenticated");
+
+    // Other user cannot update user_a's sources.
+    expect(
+      await other.mutation(api.settings.recordSourceStatus, {
+        updates: [
+          {
+            url: "https://simonwillison.net/",
+            kind: "publication",
+            lastFetchedAt: t0,
+            lastError: "spoofed",
+          },
+        ],
       }),
-    ).rejects.toThrow("Preferences not found.");
+    ).toEqual({ updated: 0 });
+
+    expect(
+      await user.mutation(api.settings.recordSourceStatus, {
+        updates: [
+          {
+            url: "https://www.simonwillison.net/",
+            kind: "feed",
+            feedUrl: "https://simonwillison.net/atom/everything/",
+            lastFetchedAt: t0,
+            lastError: "HTTP 503",
+            itemCount: 0,
+          },
+          {
+            url: "https://lobste.rs/",
+            kind: "aggregator",
+            lastFetchedAt: t0,
+            itemCount: 15,
+          },
+        ],
+      }),
+    ).toEqual({ updated: 2 });
+
+    const withError = await user.query(api.settings.get, {});
+    expect(withError.sources).toEqual([
+      {
+        url: "https://simonwillison.net/",
+        host: "simonwillison.net",
+        kind: "feed",
+        feedUrl: "https://simonwillison.net/atom/everything/",
+        lastFetchedAt: t0,
+        lastError: "HTTP 503",
+        itemCount: 0,
+      },
+      {
+        url: "https://lobste.rs/",
+        host: "lobste.rs",
+        kind: "aggregator",
+        lastFetchedAt: t0,
+        itemCount: 15,
+      },
+    ]);
+
+    // Clearing lastError via undefined / null works via internal mutation too.
+    await t.mutation(internal.settings.recordSourceStatusForUser, {
+      userId,
+      updates: [
+        {
+          url: "https://simonwillison.net/",
+          lastFetchedAt: t0 + 1000,
+          lastError: null,
+          itemCount: 8,
+        },
+      ],
+    });
+    const recovered = await user.query(api.settings.get, {});
+    expect(recovered.sources[0]).toEqual({
+      url: "https://simonwillison.net/",
+      host: "simonwillison.net",
+      kind: "feed",
+      feedUrl: "https://simonwillison.net/atom/everything/",
+      lastFetchedAt: t0 + 1000,
+      itemCount: 8,
+    });
+    expect("lastError" in recovered.sources[0]!).toBe(false);
+
+    // forCollect returns source metadata too.
+    const target = await t.query(internal.settings.forCollect, {
+      userId,
+      expectedNextRunAt: recovered.nextRunAt!,
+    });
+    expect(target?.sources[0]).toMatchObject({
+      url: "https://simonwillison.net/",
+      kind: "feed",
+      feedUrl: "https://simonwillison.net/atom/everything/",
+    });
   });
 });

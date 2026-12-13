@@ -41,6 +41,7 @@ export default defineSchema({
     userId: v.string(),
     topics: v.array(v.string()),
     enabled: v.boolean(),
+    briefsEnabled: v.optional(v.boolean()),
     nextRunAt: v.union(v.number(), v.null()),
     // Legacy prod field; new writes omit it.
     cadence: v.optional(v.string()),
@@ -51,6 +52,17 @@ export default defineSchema({
     url: v.string(),
     host: v.string(),
     position: v.number(),
+    kind: v.optional(
+      v.union(
+        v.literal("feed"),
+        v.literal("publication"),
+        v.literal("aggregator"),
+      ),
+    ),
+    feedUrl: v.optional(v.string()),
+    lastFetchedAt: v.optional(v.number()),
+    lastError: v.optional(v.string()),
+    itemCount: v.optional(v.number()),
   })
     .index("by_user_and_position", ["userId", "position"])
     .index("by_user_and_url", ["userId", "url"]),
@@ -65,6 +77,7 @@ export default defineSchema({
     publishedAt: v.optional(v.number()),
     imageUrl: v.optional(v.string()),
     articleId: v.optional(v.id("articles")),
+    score: v.optional(v.number()),
     status: v.union(
       v.literal("new"),
       v.literal("saved"),
@@ -136,5 +149,8 @@ export default defineSchema({
     supportIds: v.optional(v.array(v.id("articles"))),
     articleId: v.optional(v.id("articles")),
     error: v.optional(v.string()),
-  }).index("by_user_and_to", ["userId", "to"]),
+  })
+    .index("by_user_and_to", ["userId", "to"])
+    .index("by_user_and_status", ["userId", "status"])
+    .index("by_user_and_articleId", ["userId", "articleId"]),
 });
