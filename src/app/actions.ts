@@ -7,11 +7,15 @@ import {
   collectSearch,
   createPreferences,
   dismissFind,
+  muteLearnedInterest,
   openViewer,
   parsePreferences,
+  pinLearnedInterest,
   readPreferences,
   saveFind,
   saveSubmittedArticle,
+  setBriefFeedback,
+  unmuteLearnedInterest,
   updatePreferences,
 } from "@/lib/reader-server";
 
@@ -19,6 +23,7 @@ export async function savePreferencesAction(input: {
   topics: string[];
   enabled: boolean;
   briefsEnabled?: boolean;
+  autoLearnEnabled?: boolean;
   urls: string[];
 }): Promise<{ preferences: Preferences } | { error: string }> {
   const viewer = await openViewer();
@@ -52,6 +57,83 @@ export async function dismissFindAction(
     return { ok: true };
   } catch (error) {
     return { error: readerErrorMessage(error, "Could not dismiss that article.") };
+  }
+}
+
+export async function setBriefFeedbackAction(
+  articleId: string,
+  feedback: "helpful" | "dismissed",
+): Promise<{ ok: true } | { error: string }> {
+  const viewer = await openViewer();
+  if (viewer.status !== "ready") {
+    return { error: "Not authenticated" };
+  }
+  try {
+    await setBriefFeedback(viewer.convex, articleId, feedback);
+    revalidatePath("/");
+    revalidatePath("/briefs");
+    revalidatePath(`/read/${articleId}`);
+    return { ok: true };
+  } catch (error) {
+    return {
+      error: readerErrorMessage(error, "Could not update brief feedback."),
+    };
+  }
+}
+
+export async function pinLearnedInterestAction(
+  id: string,
+): Promise<{ ok: true } | { error: string }> {
+  const viewer = await openViewer();
+  if (viewer.status !== "ready") {
+    return { error: "Not authenticated" };
+  }
+  try {
+    await pinLearnedInterest(viewer.convex, id);
+    revalidatePath("/");
+    revalidatePath("/settings");
+    return { ok: true };
+  } catch (error) {
+    return {
+      error: readerErrorMessage(error, "Could not pin that interest."),
+    };
+  }
+}
+
+export async function muteLearnedInterestAction(
+  id: string,
+): Promise<{ ok: true } | { error: string }> {
+  const viewer = await openViewer();
+  if (viewer.status !== "ready") {
+    return { error: "Not authenticated" };
+  }
+  try {
+    await muteLearnedInterest(viewer.convex, id);
+    revalidatePath("/");
+    revalidatePath("/settings");
+    return { ok: true };
+  } catch (error) {
+    return {
+      error: readerErrorMessage(error, "Could not mute that interest."),
+    };
+  }
+}
+
+export async function unmuteLearnedInterestAction(
+  id: string,
+): Promise<{ ok: true } | { error: string }> {
+  const viewer = await openViewer();
+  if (viewer.status !== "ready") {
+    return { error: "Not authenticated" };
+  }
+  try {
+    await unmuteLearnedInterest(viewer.convex, id);
+    revalidatePath("/settings");
+    return { ok: true };
+  } catch (error) {
+    return {
+      error: readerErrorMessage(error, "Could not restore that interest."),
+    };
   }
 }
 

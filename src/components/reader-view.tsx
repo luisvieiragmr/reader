@@ -9,10 +9,13 @@ import {
   type RefObject,
 } from "react";
 import { ArrowUpRight, Bookmark, PanelRight, Sparkles } from "lucide-react";
+import { Button } from "@astryxdesign/core/Button";
 import { Heading } from "@astryxdesign/core/Heading";
 import { HStack, VStack } from "@astryxdesign/core/Stack";
 import { Text } from "@astryxdesign/core/Text";
+import { Token } from "@astryxdesign/core/Token";
 import Link from "next/link";
+import { setBriefFeedbackAction } from "@/app/actions";
 import { ArticleMarkdown } from "@/components/article-markdown";
 import {
   AppChrome,
@@ -28,6 +31,7 @@ import {
   ReaderSidePanel,
 } from "@/components/chrome/reader-side-panel";
 import type { ArticleDetail, BriefProvenance } from "@/lib/reader-api";
+import { briefFormatLabel, briefSlotLabel } from "../../shared/research-subject";
 import {
   cleanDisplayText,
   formatReadTime,
@@ -365,7 +369,6 @@ function ReaderArticle({
   useReadingObserver(article._id, bodyRef, onProgress);
   const metaParts = formatMetaParts(article);
   const showOriginal = !article.url.startsWith("urn:reader:");
-  const supportArticles = provenance?.supportArticles ?? [];
 
   return (
     <div className="article-measure w-full px-4 pb-28 pt-6 sm:px-6 md:pb-32 md:pt-8">
@@ -400,58 +403,144 @@ function ReaderArticle({
         <ArticleMarkdown body={article.bodyHtml} />
       </article>
 
-      {provenance && supportArticles.length > 0 ? (
-        <VStack
-          as="aside"
-          gap={3}
-          paddingBlockStart={6}
-          aria-labelledby="brief-provenance-heading"
-          className="mt-10 border-t border-border"
-        >
-          <VStack gap={0.5}>
+      {provenance ? (
+        <BriefProvenanceFooter
+          articleId={article._id}
+          provenance={provenance}
+        />
+      ) : null}
+    </div>
+  );
+}
+
+function BriefProvenanceFooter({
+  articleId,
+  provenance,
+}: {
+  articleId: string;
+  provenance: BriefProvenance;
+}) {
+  const [feedback, setFeedback] = useState<"helpful" | "dismissed" | undefined>(
+    provenance.feedback,
+  );
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const supportArticles = provenance.supportArticles;
+
+  async function onLessLikeThis() {
+    if (pending || feedback === "dismissed") {
+      return;
+    }
+    setPending(true);
+    setError(null);
+    const previous = feedback;
+    setFeedback("dismissed");
+    try {
+      const result = await setBriefFeedbackAction(articleId, "dismissed");
+      if ("error" in result) {
+        setFeedback(previous);
+        setError(result.error);
+      }
+    } catch (caught) {
+      setFeedback(previous);
+      setError(
+        caught instanceof Error
+          ? caught.message
+          : "Could not save brief feedback.",
+      );
+    } finally {
+      setPending(false);
+    }
+  }
+
+  const heading =
+    supportArticles.length > 0
+      ? `Based on ${supportArticles.length} ${supportArticles.length === 1 ? "article" : "articles"} you read`
+      : provenance.slot
+        ? `${briefSlotLabel(provenance.slot)} brief`
+        : "Research brief context";
+
+  return (
+    <VStack
+      as="aside"
+      gap={3}
+      paddingBlockStart={6}
+      aria-labelledby="brief-provenance-heading"
+      className="mt-10 border-t border-border"
+    >
+      <HStack gap={3} hAlign="between" vAlign="start" wrap="wrap">
+        <VStack gap={1}>
+          <HStack gap={2} vAlign="center" wrap="wrap">
             <Heading
               level={2}
               id="brief-provenance-heading"
               className="text-sm font-semibold tracking-tight text-foreground"
             >
-              Based on {supportArticles.length}{" "}
-              {supportArticles.length === 1 ? "article" : "articles"} you read
+              {heading}
             </Heading>
-            {provenance.subject ? (
-              <Text as="p" type="supporting">
-                Topic: {cleanDisplayText(provenance.subject)}
-              </Text>
+            {provenance.format ? (
+              <Token
+                label={briefFormatLabel(provenance.format)}
+                size="sm"
+                color="gray"
+              />
             ) : null}
-          </VStack>
-          <VStack as="ul" gap={2}>
-            {supportArticles.map((item) => {
-              const sourceLabel = item.source
-                ? cleanDisplayText(item.source)
-                : hostOf(item.url);
-              return (
-                <HStack
-                  as="li"
-                  key={item._id}
-                  gap={2}
-                  vAlign="center"
-                  wrap="wrap"
+          </HStack>
+          {provenance.subject ? (
+            <Text as="p" type="supporting">
+              Topic: {cleanDisplayText(provenance.subject)}
+            </Text>
+          ) : null}
+        </VStack>
+        {feedback === "dismissed" ? (
+          <Text type="supporting" role="status">
+            We&apos;ll show less like this
+          </Text>
+        ) : (
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            label="Less like this"
+            isLoading={pending}
+            onClick={onLessLikeThis}
+          />
+        )}
+      </HStack>
+      {error ? (
+        <Text as="p" className="text-sm text-destructive" role="alert">
+          {error}
+        </Text>
+      ) : null}
+      {supportArticles.length > 0 ? (
+        <VStack as="ul" gap={2}>
+          {supportArticles.map((item) => {
+            const sourceLabel = item.source
+              ? cleanDisplayText(item.source)
+              : hostOf(item.url);
+            return (
+              <HStack
+                as="li"
+                key={item._id}
+                gap={2}
+                vAlign="center"
+                wrap="wrap"
+              >
+                <Link
+                  href={`/read/${item._id}`}
+                  className="queue-focus rounded-sm text-sm font-medium text-foreground underline decoration-current/30 underline-offset-4 transition-colors hover:decoration-current/70"
                 >
-                  <Link
-                    href={`/read/${item._id}`}
-                    className="queue-focus rounded-sm text-sm font-medium text-foreground underline decoration-current/30 underline-offset-4 transition-colors hover:decoration-current/70"
-                  >
-                    {cleanDisplayText(item.title)}
-                  </Link>
-                  {sourceLabel ? (
-                    <Text type="supporting">{sourceLabel}</Text>
-                  ) : null}
-                </HStack>
-              );
-            })}
-          </VStack>
+                  {cleanDisplayText(item.title)}
+                </Link>
+                {sourceLabel ? (
+                  <Text type="supporting">{sourceLabel}</Text>
+                ) : null}
+              </HStack>
+            );
+          })}
         </VStack>
       ) : null}
-    </div>
+    </VStack>
   );
 }
 

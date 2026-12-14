@@ -27,6 +27,7 @@ export function chatAgent(convex: ConvexHttpClient, preferences: Preferences) {
     urls: preferences.sources.map((source) => source.url),
     enabled: preferences.enabled,
     briefsEnabled: preferences.briefsEnabled,
+    autoLearnEnabled: preferences.autoLearnEnabled,
   };
 
   return new ToolLoopAgent({
@@ -81,6 +82,7 @@ Topics are short phrases, at most 30, each at most 48 characters. Sources are ht
           urls: z.array(z.string()),
           enabled: z.boolean(),
           briefsEnabled: z.boolean().optional(),
+          autoLearnEnabled: z.boolean().optional(),
         }),
         execute: async (input) => {
           const prepared = preparePreferences(input);
@@ -102,6 +104,7 @@ Topics are short phrases, at most 30, each at most 48 characters. Sources are ht
               urls: saved.sources.map((source) => source.url),
               enabled: saved.enabled,
               briefsEnabled: saved.briefsEnabled,
+              autoLearnEnabled: saved.autoLearnEnabled,
             };
           } catch (error) {
             return {
@@ -125,12 +128,14 @@ function preparePreferences(input: {
   urls: string[];
   enabled: boolean;
   briefsEnabled?: boolean;
+  autoLearnEnabled?: boolean;
 }):
   | {
       topics: string[];
       urls: string[];
       enabled: boolean;
       briefsEnabled?: boolean;
+      autoLearnEnabled?: boolean;
     }
   | { error: string } {
   const topics = normalizeTopics(input.topics);
@@ -165,6 +170,9 @@ function preparePreferences(input: {
     enabled: input.enabled,
     ...(input.briefsEnabled !== undefined
       ? { briefsEnabled: input.briefsEnabled }
+      : {}),
+    ...(input.autoLearnEnabled !== undefined
+      ? { autoLearnEnabled: input.autoLearnEnabled }
       : {}),
   };
 }

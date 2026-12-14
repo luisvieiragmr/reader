@@ -14,6 +14,7 @@ import { env, internalAction } from "./_generated/server";
 type CollectUser = {
   userId: string;
   topics: string[];
+  mutedTopics: string[];
   sources: SourceLink[];
 };
 
@@ -113,6 +114,7 @@ async function collectUser(
     apiKey,
     ...(openaiApiKey ? { openaiApiKey } : {}),
     topics: user.topics,
+    ...(user.mutedTopics.length > 0 ? { mutedTopics: user.mutedTopics } : {}),
     sources: user.sources,
     hostAffinity,
   });

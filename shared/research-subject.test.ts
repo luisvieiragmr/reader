@@ -1,7 +1,12 @@
 import { expect, test } from "vitest";
 import {
+  choosePreferredSlots,
+  DISMISSED_DOMAIN_COOLDOWN_MS,
+  IGNORED_DOMAIN_COOLDOWN_MS,
+  NORMAL_DOMAIN_COOLDOWN_MS,
   normalizeSubject,
   parseSubject,
+  selectPlannedBrief,
   SUBJECT_SYSTEM,
   subjectPrompt,
   type SubjectSignal,
@@ -187,4 +192,180 @@ test("normalizeSubject strips diacritics, punctuation, and leading articles", ()
     "cafe and resume 2026",
   );
   expect(normalizeSubject("An AI-native's guide")).toBe("ai natives guide");
+});
+
+test("selectPlannedBrief rejects ephemeral toilet-seat tasks unless pinned, enforces domain cooldowns, respects mutes, and rotates formats", () => {
+  const now = Date.parse("2026-11-20T12:00:00Z");
+
+  // 1. Rejects ephemeral_task (toilet seat buying) and picks the enduring candidate instead.
+  const picked = selectPlannedBrief(
+    {
+      candidates: [
+        {
+          subject: "Soft-close toilet seat materials and mounting hinges",
+          domain: "bathroom-fixtures",
+          intentType: "ephemeral_task",
+          slot: "deepening",
+          support: [1, 2],
+          recommendedFormat: "deep_dive",
+        },
+        {
+          subject: "Production error recovery in AI agent frameworks",
+          domain: "ai-agents",
+          intentType: "enduring_curiosity",
+          slot: "deepening",
+          support: [2, 3],
+          recommendedFormat: "deep_dive",
+        },
+      ],
+    },
+    {
+      now,
+      signals,
+      recentRuns: [
+        {
+          subject: "Postgres vacuum internals",
+          domain: "databases",
+          slot: "deepening",
+          format: "deep_dive",
+          to: now - 2 * 24 * 60 * 60 * 1000,
+        },
+      ],
+    },
+  );
+  expect(picked).toEqual({
+    subject: "Production error recovery in AI agent frameworks",
+    domain: "ai-agents",
+    slot: "deepening",
+    // Rotated away from previous brief's "deep_dive" format!
+    format: "debate_map",
+    supportIds: ["laravel", "sdlc"],
+  });
+
+  // 2. Normal 6-day domain cooldown blocks same domain, while >6d passes.
+  expect(
+    selectPlannedBrief(
+      {
+        candidates: [
+          {
+            subject: "Postgres lock contention in high-write workloads",
+            domain: "databases",
+            intentType: "enduring_curiosity",
+            slot: "deepening",
+            support: [1, 2],
+            recommendedFormat: "state_of_play",
+          },
+        ],
+      },
+      {
+        now,
+        signals,
+        recentRuns: [
+          {
+            subject: "Postgres vacuum internals",
+            domain: "databases",
+            to: now - (NORMAL_DOMAIN_COOLDOWN_MS - 1000),
+          },
+        ],
+      },
+    ),
+  ).toBeNull();
+
+  // 3. Dismissed brief enforces 30-day cooldown; ignored brief enforces 14-day cooldown.
+  expect(
+    selectPlannedBrief(
+      {
+        candidates: [
+          {
+            subject: "New ergonomics benchmarks for desk chairs",
+            domain: "office-furniture",
+            intentType: "enduring_curiosity",
+            slot: "deepening",
+            support: [1, 2],
+            recommendedFormat: "field_note",
+          },
+        ],
+      },
+      {
+        now,
+        signals,
+        recentRuns: [
+          {
+            subject: "Ergonomic chair buying guide",
+            domain: "office-furniture",
+            feedback: "dismissed",
+            to: now - (DISMISSED_DOMAIN_COOLDOWN_MS - 1000),
+          },
+        ],
+      },
+    ),
+  ).toBeNull();
+
+  expect(
+    selectPlannedBrief(
+      {
+        candidates: [
+          {
+            subject: "New browser rendering engines in 2026",
+            domain: "browsers",
+            intentType: "enduring_curiosity",
+            slot: "deepening",
+            support: [1, 2],
+            recommendedFormat: "field_note",
+          },
+        ],
+      },
+      {
+        now,
+        signals,
+        recentRuns: [
+          {
+            subject: "Servo layout performance",
+            domain: "browsers",
+            ignored: true,
+            to: now - (IGNORED_DOMAIN_COOLDOWN_MS - 1000),
+          },
+        ],
+      },
+    ),
+  ).toBeNull();
+
+  // 4. Muted topics are always rejected.
+  expect(
+    selectPlannedBrief(
+      {
+        candidates: [
+          {
+            subject: "Crypto staking yields across L2 rollups",
+            domain: "crypto",
+            intentType: "enduring_curiosity",
+            slot: "topic_radar",
+            support: [],
+            recommendedFormat: "state_of_play",
+          },
+        ],
+      },
+      {
+        now,
+        signals: [],
+        manualTopics: ["AI"],
+        mutedTopics: ["Crypto"],
+      },
+    ),
+  ).toBeNull();
+});
+
+test("choosePreferredSlots rotates away from consecutive deepening runs toward under-represented slots", () => {
+  const now = Date.parse("2026-11-20T12:00:00Z");
+  const slots = choosePreferredSlots({
+    signalCount: 4,
+    topicCount: 3,
+    recentRuns: [
+      { subject: "A", slot: "deepening", to: now - 1000 },
+      { subject: "B", slot: "deepening", to: now - 2000 },
+      { subject: "C", slot: "deepening", to: now - 3000 },
+    ],
+  });
+  expect(slots[0]).toBe("topic_radar");
+  expect(slots[slots.length - 1]).toBe("deepening");
 });

@@ -13,14 +13,15 @@ import {
   PageFrame,
   SectionHeader,
 } from "@/components/chrome/primitives";
-import type { ArticleSummary } from "@/lib/reader-api";
+import type { BriefSummary } from "@/lib/reader-api";
+import { briefFormatLabel } from "../../shared/research-subject";
 import { hostOf } from "../../shared/text-clean";
 
 export function BriefsView({
   briefs,
   loadError = null,
 }: {
-  briefs: ArticleSummary[];
+  briefs: BriefSummary[];
   loadError?: string | null;
 }) {
   return (
@@ -64,23 +65,29 @@ export function BriefsView({
           <VStack as="section" gap={2} aria-labelledby="briefs-heading">
             <SectionHeader id="briefs-heading" title="Research briefs" />
             <VStack as="ul" gap={0}>
-              {briefs.map((brief) => (
-                <ArticleRow
-                  key={brief._id}
-                  article={{
-                    title: brief.title,
-                    href: `/read/${brief._id}`,
-                    url: brief.url,
-                    saved: true,
-                    source: brief.source || "Brief",
-                    host: hostOf(brief.url),
-                    imageUrl: brief.imageUrl,
-                    excerpt: brief.excerpt,
-                    publishedAt: brief.publishedAt ?? brief._creationTime,
-                    wordCount: brief.wordCount,
-                  }}
-                />
-              ))}
+              {briefs.map((brief) => {
+                const baseSource = brief.source || "Brief";
+                const sourceLabel = brief.format
+                  ? `${baseSource} · ${briefFormatLabel(brief.format)}`
+                  : baseSource;
+                return (
+                  <ArticleRow
+                    key={brief._id}
+                    article={{
+                      title: brief.title,
+                      href: `/read/${brief._id}`,
+                      url: brief.url,
+                      saved: true,
+                      source: sourceLabel,
+                      host: hostOf(brief.url),
+                      imageUrl: brief.imageUrl,
+                      excerpt: brief.excerpt,
+                      publishedAt: brief.publishedAt ?? brief._creationTime,
+                      wordCount: brief.wordCount,
+                    }}
+                  />
+                );
+              })}
             </VStack>
           </VStack>
         )}

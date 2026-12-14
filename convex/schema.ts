@@ -42,6 +42,7 @@ export default defineSchema({
     topics: v.array(v.string()),
     enabled: v.boolean(),
     briefsEnabled: v.optional(v.boolean()),
+    autoLearnEnabled: v.optional(v.boolean()),
     nextRunAt: v.union(v.number(), v.null()),
     // Legacy prod field; new writes omit it.
     cadence: v.optional(v.string()),
@@ -116,13 +117,16 @@ export default defineSchema({
     dwellMs: v.number(),
     maxProgress: v.number(),
     updatedAt: v.number(),
+    firstSeenAt: v.optional(v.number()),
+    dayKeys: v.optional(v.array(v.string())),
+    consumedAt: v.optional(v.number()),
   }).index("by_user_and_windowStart_and_article", [
     "userId",
     "windowStart",
     "articleId",
   ]),
 
-  // One row per person. researchFrom only advances when a brief is written.
+  // One row per person. researchFrom tracks the rolling floor for signal reads.
   activity: defineTable({
     userId: v.string(),
     windowStart: v.number(),
@@ -146,6 +150,25 @@ export default defineSchema({
       v.literal("failed"),
     ),
     subject: v.optional(v.string()),
+    domain: v.optional(v.string()),
+    slot: v.optional(
+      v.union(
+        v.literal("deepening"),
+        v.literal("topic_radar"),
+        v.literal("cross_pollination"),
+        v.literal("adjacent"),
+      ),
+    ),
+    format: v.optional(
+      v.union(
+        v.literal("deep_dive"),
+        v.literal("debate_map"),
+        v.literal("state_of_play"),
+        v.literal("field_note"),
+      ),
+    ),
+    feedback: v.optional(v.union(v.literal("helpful"), v.literal("dismissed"))),
+    feedbackAt: v.optional(v.number()),
     supportIds: v.optional(v.array(v.id("articles"))),
     articleId: v.optional(v.id("articles")),
     error: v.optional(v.string()),
@@ -153,4 +176,45 @@ export default defineSchema({
     .index("by_user_and_to", ["userId", "to"])
     .index("by_user_and_status", ["userId", "status"])
     .index("by_user_and_articleId", ["userId", "articleId"]),
+
+  // Automatically learned topics and recurring publications with decay and mute state.
+  learnedInterests: defineTable({
+    userId: v.string(),
+    kind: v.union(v.literal("topic"), v.literal("source")),
+    key: v.string(),
+    label: v.string(),
+    sourceUrl: v.optional(v.string()),
+    status: v.union(
+      v.literal("candidate"),
+      v.literal("active"),
+      v.literal("muted"),
+    ),
+    score: v.number(),
+    evidenceCount: v.number(),
+    distinctDays: v.number(),
+    lastDayKey: v.string(),
+    lastSeenAt: v.number(),
+    lastUpdatedAt: v.number(),
+    sampleArticleIds: v.array(v.id("articles")),
+  })
+    .index("by_user_and_kind_and_key", ["userId", "kind", "key"])
+    .index("by_user_and_status", ["userId", "status"])
+    .index("by_user_and_kind_and_status", ["userId", "kind", "status"]),
+
+  // Bounded queue of saved/finished articles awaiting interest extraction.
+  learningCandidates: defineTable({
+    userId: v.string(),
+    articleId: v.id("articles"),
+    reason: v.union(v.literal("saved"), v.literal("finished")),
+    queuedAt: v.number(),
+    processed: v.boolean(),
+    processedAt: v.optional(v.number()),
+  })
+    .index("by_user_and_article", ["userId", "articleId"])
+    .index("by_processed_and_queuedAt", ["processed", "queuedAt"])
+    .index("by_user_and_processed_and_queuedAt", [
+      "userId",
+      "processed",
+      "queuedAt",
+    ]),
 });

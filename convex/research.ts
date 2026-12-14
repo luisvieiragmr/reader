@@ -1,22 +1,51 @@
-import { v } from "convex/values";
+import { ConvexError, v } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
-import { internalMutation, internalQuery, query } from "./_generated/server";
+import {
+  internalMutation,
+  internalQuery,
+  mutation,
+  query,
+} from "./_generated/server";
 import { internal } from "./_generated/api";
 import {
   MAX_RESEARCH_ATTEMPTS,
   RESEARCH_INTERVAL_MS,
   RESEARCH_LOOKBACK_MS,
   RESEARCH_RETRY_MS,
+  TOPIC_RADAR_INTERVAL_MS,
 } from "./activity";
 import { upsertArticle } from "./articles";
+import { loadActiveLearnedForUser, penalizeLearnedDomain } from "./learning";
 import { requireUserId } from "./lib/auth";
 import { rankSignals } from "../shared/research-signals";
 
 const CLAIM_BATCH = 8;
 const SIGNAL_READ_LIMIT = 200;
 const CLEANUP_LIMIT = 500;
+const RECENT_RUNS_LIMIT = 15;
 const RECENT_SUBJECTS_LIMIT = 10;
+const IGNORED_BRIEF_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+const IGNORED_BRIEF_MAX_PROGRESS = 20;
+
+const briefSlotValidator = v.union(
+  v.literal("deepening"),
+  v.literal("topic_radar"),
+  v.literal("cross_pollination"),
+  v.literal("adjacent"),
+);
+
+const briefFormatValidator = v.union(
+  v.literal("deep_dive"),
+  v.literal("debate_map"),
+  v.literal("state_of_play"),
+  v.literal("field_note"),
+);
+
+const briefFeedbackValidator = v.union(
+  v.literal("helpful"),
+  v.literal("dismissed"),
+);
 
 // `to` is the claim time; a run is current while activity.claimedAt matches it.
 const runArgs = {
@@ -33,12 +62,27 @@ const subjectSignal = v.object({
   excerpt: v.optional(v.string()),
   kind: v.union(v.literal("save"), v.literal("finish"), v.literal("partial")),
   weight: v.number(),
+  distinctDays: v.number(),
+});
+
+const recentRunSummary = v.object({
+  subject: v.string(),
+  domain: v.optional(v.string()),
+  slot: v.optional(briefSlotValidator),
+  format: v.optional(briefFormatValidator),
+  to: v.number(),
+  feedback: v.optional(briefFeedbackValidator),
+  ignored: v.optional(v.boolean()),
 });
 
 const prepareContextResult = v.object({
   signals: v.array(subjectSignal),
   recentSubjects: v.array(v.string()),
+  recentRuns: v.array(recentRunSummary),
   topics: v.array(v.string()),
+  learnedTopics: v.array(v.string()),
+  mutedTopics: v.array(v.string()),
+  canRunTopicRadar: v.boolean(),
   disabled: v.boolean(),
 });
 
@@ -51,6 +95,10 @@ const supportArticleSummary = v.object({
 
 const briefProvenanceResult = v.object({
   subject: v.string(),
+  domain: v.optional(v.string()),
+  slot: v.optional(briefSlotValidator),
+  format: v.optional(briefFormatValidator),
+  feedback: v.optional(briefFeedbackValidator),
   supportArticles: v.array(supportArticleSummary),
 });
 
@@ -136,7 +184,10 @@ async function loadPreparedSignals(
   const ranked = rankSignals(rows);
   const signals = [];
   for (const signal of ranked) {
-    const article = await ctx.db.get("articles", signal.articleId as Id<"articles">);
+    const article = await ctx.db.get(
+      "articles",
+      signal.articleId as Id<"articles">,
+    );
     if (!article || article.userId !== args.userId || !article.title.trim()) {
       continue;
     }
@@ -146,6 +197,7 @@ async function loadPreparedSignals(
       url: article.url,
       kind: signal.kind,
       weight: signal.weight,
+      distinctDays: signal.distinctDays,
       ...(article.source ? { source: article.source } : {}),
       ...(article.excerpt ? { excerpt: article.excerpt } : {}),
     });
@@ -182,11 +234,15 @@ export const prepareContext = internalQuery({
       return {
         signals: [],
         recentSubjects: [],
+        recentRuns: [],
         topics,
+        learnedTopics: [],
+        mutedTopics: [],
+        canRunTopicRadar: false,
         disabled: true,
       };
     }
-    const [signals, recentRuns] = await Promise.all([
+    const [signals, recentRunRows, learned] = await Promise.all([
       loadPreparedSignals(ctx, args),
       ctx.db
         .query("researchRuns")
@@ -194,15 +250,62 @@ export const prepareContext = internalQuery({
           q.eq("userId", args.userId).eq("status", "done"),
         )
         .order("desc")
-        .take(RECENT_SUBJECTS_LIMIT),
+        .take(RECENT_RUNS_LIMIT),
+      loadActiveLearnedForUser(ctx, args.userId),
     ]);
+
+    const recentRuns = [];
+    for (const run of recentRunRows) {
+      const subject = run.subject?.trim();
+      if (!subject) {
+        continue;
+      }
+      let ignored: boolean | undefined;
+      if (
+        run.articleId &&
+        args.to - run.to >= IGNORED_BRIEF_AGE_MS &&
+        run.feedback !== "helpful"
+      ) {
+        const engagement = await ctx.db
+          .query("engagement")
+          .withIndex("by_user_and_article", (q) =>
+            q.eq("userId", args.userId).eq("articleId", run.articleId!),
+          )
+          .unique();
+        if (!engagement || engagement.maxProgress < IGNORED_BRIEF_MAX_PROGRESS) {
+          ignored = true;
+        }
+      }
+      recentRuns.push({
+        subject,
+        to: run.to,
+        ...(run.domain ? { domain: run.domain } : {}),
+        ...(run.slot ? { slot: run.slot } : {}),
+        ...(run.format ? { format: run.format } : {}),
+        ...(run.feedback ? { feedback: run.feedback } : {}),
+        ...(ignored ? { ignored: true } : {}),
+      });
+    }
+
     const recentSubjects = recentRuns
-      .map((run) => run.subject?.trim())
-      .filter((subject): subject is string => Boolean(subject));
+      .slice(0, RECENT_SUBJECTS_LIMIT)
+      .map((run) => run.subject);
+
+    const lastDoneAt = recentRunRows[0]?.to;
+    const hasAnyTopics = topics.length + learned.topics.length > 0;
+    const canRunTopicRadar =
+      hasAnyTopics &&
+      (lastDoneAt === undefined ||
+        args.to - lastDoneAt >= TOPIC_RADAR_INTERVAL_MS);
+
     return {
       signals,
       recentSubjects,
+      recentRuns,
       topics,
+      learnedTopics: learned.topics,
+      mutedTopics: learned.mutedTopics,
+      canRunTopicRadar,
       disabled: false,
     };
   },
@@ -242,8 +345,46 @@ export const briefProvenance = query({
     }
     return {
       subject: run.subject ?? "",
+      ...(run.domain ? { domain: run.domain } : {}),
+      ...(run.slot ? { slot: run.slot } : {}),
+      ...(run.format ? { format: run.format } : {}),
+      ...(run.feedback ? { feedback: run.feedback } : {}),
       supportArticles,
     };
+  },
+});
+
+export const setBriefFeedback = mutation({
+  args: {
+    articleId: v.id("articles"),
+    feedback: briefFeedbackValidator,
+  },
+  returns: v.null(),
+  handler: async (ctx, args) => {
+    const userId = await requireUserId(ctx);
+    const article = await ctx.db.get("articles", args.articleId);
+    if (!article || article.userId !== userId || article.origin !== "brief") {
+      throw new ConvexError("Brief not found.");
+    }
+    const [run] = await ctx.db
+      .query("researchRuns")
+      .withIndex("by_user_and_articleId", (q) =>
+        q.eq("userId", userId).eq("articleId", args.articleId),
+      )
+      .order("desc")
+      .take(1);
+    if (!run) {
+      throw new ConvexError("Brief run not found.");
+    }
+    const now = Date.now();
+    await ctx.db.patch("researchRuns", run._id, {
+      feedback: args.feedback,
+      feedbackAt: now,
+    });
+    if (args.feedback === "dismissed" && run.domain) {
+      await penalizeLearnedDomain(ctx, userId, run.domain, now);
+    }
+    return null;
   },
 });
 
@@ -252,6 +393,9 @@ export const complete = internalMutation({
     ...runArgs,
     status: v.union(v.literal("done"), v.literal("skipped")),
     subject: v.optional(v.string()),
+    domain: v.optional(v.string()),
+    slot: v.optional(briefSlotValidator),
+    format: v.optional(briefFormatValidator),
     supportIds: v.optional(v.array(v.id("articles"))),
     article: v.optional(briefArticle),
   },
@@ -297,21 +441,49 @@ export const complete = internalMutation({
       },
       "brief",
     );
+    const supportIds = args.supportIds ?? [];
     await ctx.db.insert("researchRuns", {
       userId: args.userId,
       from: args.from,
       to: args.to,
       status: "done",
       subject: args.subject,
-      supportIds: args.supportIds ?? [],
+      ...(args.domain ? { domain: args.domain } : {}),
+      ...(args.slot ? { slot: args.slot } : {}),
+      ...(args.format ? { format: args.format } : {}),
+      supportIds,
       articleId,
     });
+
+    // Consume only the signals that supported this brief so other reading threads survive.
+    if (supportIds.length > 0) {
+      const supportSet = new Set<string>(supportIds);
+      const windowSignals = await ctx.db
+        .query("signals")
+        .withIndex("by_user_and_windowStart_and_article", (q) =>
+          q
+            .eq("userId", args.userId)
+            .gte("windowStart", args.from)
+            .lt("windowStart", args.to),
+        )
+        .take(SIGNAL_READ_LIMIT);
+      for (const row of windowSignals) {
+        if (supportSet.has(row.articleId) && row.consumedAt === undefined) {
+          await ctx.db.patch("signals", row._id, { consumedAt: args.to });
+        }
+      }
+    }
+
+    const rollingFloor = Math.max(
+      activity.researchFrom,
+      args.to - RESEARCH_LOOKBACK_MS,
+    );
     await ctx.db.patch("activity", activity._id, {
-      researchFrom: args.to,
+      researchFrom: rollingFloor,
       claimedAt: null,
       attempts: 0,
     });
-    await deleteSignalsBefore(ctx, args.userId, args.to);
+    await deleteSignalsBefore(ctx, args.userId, args.to - RESEARCH_LOOKBACK_MS);
     return articleId;
   },
 });

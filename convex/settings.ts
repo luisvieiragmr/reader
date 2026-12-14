@@ -3,6 +3,7 @@ import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
 import { internalMutation, internalQuery, mutation, query } from "./_generated/server";
+import { loadActiveLearnedForUser } from "./learning";
 import { requireUserId } from "./lib/auth";
 import {
   COLLECT_INTERVAL_MS,
@@ -47,6 +48,7 @@ const settingsSnapshot = v.object({
   topics: v.array(v.string()),
   enabled: v.boolean(),
   briefsEnabled: v.boolean(),
+  autoLearnEnabled: v.boolean(),
   nextRunAt: v.union(v.number(), v.null()),
   sources: v.array(sourceLink),
 });
@@ -55,6 +57,7 @@ const emptySettings = {
   topics: [] as string[],
   enabled: false,
   briefsEnabled: false,
+  autoLearnEnabled: true,
   nextRunAt: null,
   sources: [] as SourceLinkSnapshot[],
 };
@@ -99,6 +102,7 @@ async function readSettings(ctx: ReadCtx, userId: string) {
     topics: preferences.topics,
     enabled: preferences.enabled,
     briefsEnabled: preferences.briefsEnabled ?? preferences.enabled,
+    autoLearnEnabled: preferences.autoLearnEnabled ?? true,
     nextRunAt: preferences.nextRunAt,
     sources: sources.map(toLink),
   };
@@ -108,6 +112,7 @@ const saveArgs = {
   topics: v.array(v.string()),
   enabled: v.boolean(),
   briefsEnabled: v.optional(v.boolean()),
+  autoLearnEnabled: v.optional(v.boolean()),
   urls: v.array(v.string()),
 };
 
@@ -115,6 +120,7 @@ type SaveArgs = {
   topics: string[];
   enabled: boolean;
   briefsEnabled?: boolean;
+  autoLearnEnabled?: boolean;
   urls: string[];
 };
 
@@ -151,12 +157,19 @@ async function writeSettings(ctx: MutationCtx, userId: string, args: SaveArgs) {
     args.briefsEnabled !== undefined
       ? args.briefsEnabled
       : existing?.briefsEnabled;
+  const storedAutoLearnEnabled =
+    args.autoLearnEnabled !== undefined
+      ? args.autoLearnEnabled
+      : existing?.autoLearnEnabled;
   const preferences = {
     topics: topics.topics,
     enabled: args.enabled,
     nextRunAt,
     ...(storedBriefsEnabled !== undefined
       ? { briefsEnabled: storedBriefsEnabled }
+      : {}),
+    ...(storedAutoLearnEnabled !== undefined
+      ? { autoLearnEnabled: storedAutoLearnEnabled }
       : {}),
   };
   if (existing) {
@@ -170,6 +183,7 @@ async function writeSettings(ctx: MutationCtx, userId: string, args: SaveArgs) {
     topics: topics.topics,
     enabled: args.enabled,
     briefsEnabled: storedBriefsEnabled ?? args.enabled,
+    autoLearnEnabled: storedAutoLearnEnabled ?? true,
     nextRunAt,
     sources: (await loadSources(ctx, userId)).map(toLink),
   };
@@ -251,6 +265,53 @@ export const saveForUser = internalMutation({
   },
 });
 
+function mergeEffectiveDiscovery(args: {
+  manualTopics: string[];
+  manualSources: SourceLinkSnapshot[];
+  learnedTopics: string[];
+  learnedSources: SourceLink[];
+  mutedTopics: string[];
+  mutedSourceHosts: string[];
+}) {
+  const seenTopics = new Set<string>();
+  const topics: string[] = [];
+  for (const topic of [...args.manualTopics, ...args.learnedTopics]) {
+    const key = topic.trim().toLowerCase();
+    if (!key || seenTopics.has(key)) {
+      continue;
+    }
+    seenTopics.add(key);
+    topics.push(topic);
+  }
+
+  const mutedHosts = new Set(
+    args.mutedSourceHosts.map((host) => host.toLowerCase()),
+  );
+  const seenUrls = new Set<string>();
+  const seenHosts = new Set<string>();
+  const sources: SourceLinkSnapshot[] = [];
+  for (const source of args.manualSources) {
+    seenUrls.add(source.url);
+    seenHosts.add(source.host.toLowerCase());
+    sources.push(source);
+  }
+  for (const source of args.learnedSources) {
+    const host = source.host.toLowerCase();
+    if (seenUrls.has(source.url) || seenHosts.has(host) || mutedHosts.has(host)) {
+      continue;
+    }
+    seenUrls.add(source.url);
+    seenHosts.add(host);
+    sources.push(source);
+  }
+
+  return {
+    topics,
+    mutedTopics: args.mutedTopics,
+    sources,
+  };
+}
+
 async function claimWindow(ctx: MutationCtx, userId: string) {
   const preferences = await loadPreferences(ctx, userId);
   const now = Date.now();
@@ -260,8 +321,19 @@ async function claimWindow(ctx: MutationCtx, userId: string) {
   if (preferences.nextRunAt !== null && preferences.nextRunAt > now) {
     return { scheduled: false, nextRunAt: preferences.nextRunAt };
   }
-  const sources = await loadSources(ctx, userId);
-  if (preferences.topics.length === 0 || sources.length === 0) {
+  const [sources, learned] = await Promise.all([
+    loadSources(ctx, userId),
+    loadActiveLearnedForUser(ctx, userId),
+  ]);
+  const effective = mergeEffectiveDiscovery({
+    manualTopics: preferences.topics,
+    manualSources: sources.map(toLink),
+    learnedTopics: learned.topics,
+    learnedSources: learned.sources,
+    mutedTopics: learned.mutedTopics,
+    mutedSourceHosts: learned.mutedSourceHosts,
+  });
+  if (effective.topics.length === 0 || effective.sources.length === 0) {
     return { scheduled: false, nextRunAt: preferences.nextRunAt };
   }
   const nextRunAt = now + COLLECT_INTERVAL_MS;
@@ -409,7 +481,33 @@ export const noteSearchFailure = mutation({
 const collectTarget = v.object({
   userId: v.string(),
   topics: v.array(v.string()),
+  mutedTopics: v.array(v.string()),
   sources: v.array(sourceLink),
+});
+
+export const discoveryConfig = query({
+  args: {},
+  returns: v.object({
+    topics: v.array(v.string()),
+    mutedTopics: v.array(v.string()),
+    sources: v.array(sourceLink),
+  }),
+  handler: async (ctx) => {
+    const userId = await requireUserId(ctx);
+    const [preferences, sources, learned] = await Promise.all([
+      loadPreferences(ctx, userId),
+      loadSources(ctx, userId),
+      loadActiveLearnedForUser(ctx, userId),
+    ]);
+    return mergeEffectiveDiscovery({
+      manualTopics: preferences?.topics ?? [],
+      manualSources: sources.map(toLink),
+      learnedTopics: learned.topics,
+      learnedSources: learned.sources,
+      mutedTopics: learned.mutedTopics,
+      mutedSourceHosts: learned.mutedSourceHosts,
+    });
+  },
 });
 
 export const forCollect = internalQuery({
@@ -422,19 +520,30 @@ export const forCollect = internalQuery({
     const preferences = await loadPreferences(ctx, args.userId);
     if (
       !preferences?.enabled ||
-      preferences.nextRunAt !== args.expectedNextRunAt ||
-      preferences.topics.length === 0
+      preferences.nextRunAt !== args.expectedNextRunAt
     ) {
       return null;
     }
-    const sources = await loadSources(ctx, args.userId);
-    if (sources.length === 0) {
+    const [sources, learned] = await Promise.all([
+      loadSources(ctx, args.userId),
+      loadActiveLearnedForUser(ctx, args.userId),
+    ]);
+    const effective = mergeEffectiveDiscovery({
+      manualTopics: preferences.topics,
+      manualSources: sources.map(toLink),
+      learnedTopics: learned.topics,
+      learnedSources: learned.sources,
+      mutedTopics: learned.mutedTopics,
+      mutedSourceHosts: learned.mutedSourceHosts,
+    });
+    if (effective.topics.length === 0 || effective.sources.length === 0) {
       return null;
     }
     return {
       userId: args.userId,
-      topics: preferences.topics,
-      sources: sources.map(toLink),
+      topics: effective.topics,
+      mutedTopics: effective.mutedTopics,
+      sources: effective.sources,
     };
   },
 });

@@ -2,6 +2,7 @@ import { mutation, query } from "./_generated/server";
 import type { MutationCtx } from "./_generated/server";
 import { v } from "convex/values";
 import { recordSignal } from "./activity";
+import { enqueueLearningCandidate } from "./learning";
 import { requireUserId } from "./lib/auth";
 import { articleDoc, articleSummary } from "./lib/validators";
 import type { Id } from "./_generated/dataModel";
@@ -157,6 +158,7 @@ export async function saveArticleForUser(
   userId: string,
   article: SaveFields,
 ) {
+  const now = Date.now();
   const id = await upsertArticle(ctx, userId, article, "saved");
   await recordSignal(ctx, {
     userId,
@@ -165,7 +167,13 @@ export async function saveArticleForUser(
     opens: 0,
     dwellMs: 0,
     maxProgress: 0,
-    now: Date.now(),
+    now,
+  });
+  await enqueueLearningCandidate(ctx, {
+    userId,
+    articleId: id,
+    reason: "saved",
+    now,
   });
   return id;
 }
@@ -182,6 +190,7 @@ export async function promoteArticleToSaved(
   if (article.origin !== "saved") {
     await ctx.db.patch("articles", article._id, { origin: "saved" });
   }
+  const now = Date.now();
   await recordSignal(ctx, {
     userId,
     articleId: article._id,
@@ -189,8 +198,16 @@ export async function promoteArticleToSaved(
     opens: 0,
     dwellMs: 0,
     maxProgress: 0,
-    now: Date.now(),
+    now,
   });
+  if (article.origin !== "brief") {
+    await enqueueLearningCandidate(ctx, {
+      userId,
+      articleId: article._id,
+      reason: "saved",
+      now,
+    });
+  }
   return article._id;
 }
 
@@ -199,6 +216,27 @@ export const save = mutation({
   returns: v.id("articles"),
   handler: async (ctx, args) =>
     saveArticleForUser(ctx, await requireUserId(ctx), args),
+});
+
+const briefSummaryValidator = articleSummary.extend({
+  domain: v.optional(v.string()),
+  slot: v.optional(
+    v.union(
+      v.literal("deepening"),
+      v.literal("topic_radar"),
+      v.literal("cross_pollination"),
+      v.literal("adjacent"),
+    ),
+  ),
+  format: v.optional(
+    v.union(
+      v.literal("deep_dive"),
+      v.literal("debate_map"),
+      v.literal("state_of_play"),
+      v.literal("field_note"),
+    ),
+  ),
+  feedback: v.optional(v.union(v.literal("helpful"), v.literal("dismissed"))),
 });
 
 export const latestBrief = query({
@@ -217,9 +255,50 @@ export const latestBrief = query({
   },
 });
 
+export const recentBriefs = query({
+  args: { limit: v.optional(v.number()) },
+  returns: v.array(briefSummaryValidator),
+  handler: async (ctx, args) => {
+    const userId = await requireUserId(ctx);
+    const limit = Math.max(1, Math.min(args.limit ?? 3, 10));
+    const rows = await ctx.db
+      .query("articles")
+      .withIndex("by_user_and_origin", (q) =>
+        q.eq("userId", userId).eq("origin", "brief"),
+      )
+      .order("desc")
+      .take(limit * 3);
+
+    const visible = [];
+    for (const row of rows) {
+      const [run] = await ctx.db
+        .query("researchRuns")
+        .withIndex("by_user_and_articleId", (q) =>
+          q.eq("userId", userId).eq("articleId", row._id),
+        )
+        .order("desc")
+        .take(1);
+      if (run?.feedback === "dismissed") {
+        continue;
+      }
+      visible.push({
+        ...toSummary(row),
+        ...(run?.domain ? { domain: run.domain } : {}),
+        ...(run?.slot ? { slot: run.slot } : {}),
+        ...(run?.format ? { format: run.format } : {}),
+        ...(run?.feedback ? { feedback: run.feedback } : {}),
+      });
+      if (visible.length >= limit) {
+        break;
+      }
+    }
+    return visible;
+  },
+});
+
 export const listBriefs = query({
   args: {},
-  returns: v.array(articleSummary),
+  returns: v.array(briefSummaryValidator),
   handler: async (ctx) => {
     const userId = await requireUserId(ctx);
     const rows = await ctx.db
@@ -229,6 +308,23 @@ export const listBriefs = query({
       )
       .order("desc")
       .take(20);
-    return rows.map(toSummary);
+    const results = [];
+    for (const row of rows) {
+      const [run] = await ctx.db
+        .query("researchRuns")
+        .withIndex("by_user_and_articleId", (q) =>
+          q.eq("userId", userId).eq("articleId", row._id),
+        )
+        .order("desc")
+        .take(1);
+      results.push({
+        ...toSummary(row),
+        ...(run?.domain ? { domain: run.domain } : {}),
+        ...(run?.slot ? { slot: run.slot } : {}),
+        ...(run?.format ? { format: run.format } : {}),
+        ...(run?.feedback ? { feedback: run.feedback } : {}),
+      });
+    }
+    return results;
   },
 });

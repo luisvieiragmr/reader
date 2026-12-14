@@ -11,10 +11,19 @@ import { Text } from "@astryxdesign/core/Text";
 import { TextInput } from "@astryxdesign/core/TextInput";
 import { Token } from "@astryxdesign/core/Token";
 import { useRouter } from "next/navigation";
-import { savePreferencesAction } from "@/app/actions";
+import {
+  muteLearnedInterestAction,
+  pinLearnedInterestAction,
+  savePreferencesAction,
+  unmuteLearnedInterestAction,
+} from "@/app/actions";
 import { AppChrome } from "@/components/app-chrome";
 import { PageFrame } from "@/components/chrome/primitives";
-import type { Preferences } from "@/lib/reader-api";
+import type {
+  LearnedInterest,
+  LearnedInterestsSnapshot,
+  Preferences,
+} from "@/lib/reader-api";
 import {
   MAX_SOURCES,
   MAX_TOPICS,
@@ -32,6 +41,7 @@ type Draft = {
   urlDraft: string;
   enabled: boolean;
   briefsEnabled: boolean;
+  autoLearnEnabled: boolean;
 };
 
 function sourceKindLabel(kind: SourceKind): string {
@@ -65,6 +75,7 @@ function draftFromServer(settings: {
   sources: SourceLink[];
   enabled: boolean;
   briefsEnabled: boolean;
+  autoLearnEnabled: boolean;
 }): Draft {
   return {
     topics: settings.topics,
@@ -73,11 +84,16 @@ function draftFromServer(settings: {
     urlDraft: "",
     enabled: settings.enabled,
     briefsEnabled: settings.briefsEnabled,
+    autoLearnEnabled: settings.autoLearnEnabled,
   };
 }
 
 function sameDraft(a: Draft, b: Draft): boolean {
-  if (a.enabled !== b.enabled || a.briefsEnabled !== b.briefsEnabled) {
+  if (
+    a.enabled !== b.enabled ||
+    a.briefsEnabled !== b.briefsEnabled ||
+    a.autoLearnEnabled !== b.autoLearnEnabled
+  ) {
     return false;
   }
   if (a.topicDraft.trim() !== "" || a.urlDraft.trim() !== "") {
@@ -134,10 +150,20 @@ function addLink(draft: Draft, raw: string): { draft: Draft; error: string | nul
   };
 }
 
-function SettingsForm({ initial }: { initial: Draft }) {
+function SettingsForm({
+  initial,
+  initialLearned,
+}: {
+  initial: Draft;
+  initialLearned: LearnedInterestsSnapshot | null;
+}) {
   const router = useRouter();
   const [baseline, setBaseline] = useState(initial);
   const [draft, setDraft] = useState(initial);
+  const [learned, setLearned] = useState<LearnedInterestsSnapshot>(
+    initialLearned ?? { topics: [], sources: [], muted: [] },
+  );
+  const [busyLearnedId, setBusyLearnedId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
   const [saved, setSaved] = useState(false);
@@ -220,6 +246,7 @@ function SettingsForm({ initial }: { initial: Draft }) {
         topics: next.topics,
         enabled: next.enabled,
         briefsEnabled: next.briefsEnabled,
+        autoLearnEnabled: next.autoLearnEnabled,
         urls: next.sources.map((source) => source.url),
       });
       if ("error" in result) {
@@ -237,6 +264,93 @@ function SettingsForm({ initial }: { initial: Draft }) {
       );
     } finally {
       setPending(false);
+    }
+  }
+
+  async function onPinLearned(item: LearnedInterest) {
+    setError(null);
+    setBusyLearnedId(item._id);
+    try {
+      const result = await pinLearnedInterestAction(item._id);
+      if ("error" in result) {
+        setError(result.error);
+        return;
+      }
+      setLearned((prev) => ({
+        ...prev,
+        topics: prev.topics.filter((entry) => entry._id !== item._id),
+        sources: prev.sources.filter((entry) => entry._id !== item._id),
+      }));
+      if (item.kind === "topic") {
+        const added = addTopics(draft, item.label);
+        if (!added.error) {
+          setDraft(added.draft);
+          setBaseline((prev) => ({ ...prev, topics: added.draft.topics }));
+        }
+      } else {
+        const added = addLink(draft, item.sourceUrl ?? `https://${item.key}/`);
+        if (!added.error) {
+          setDraft(added.draft);
+          setBaseline((prev) => ({ ...prev, sources: added.draft.sources }));
+        }
+      }
+      router.refresh();
+    } catch (caught) {
+      setError(
+        caught instanceof Error ? caught.message : "Could not pin interest.",
+      );
+    } finally {
+      setBusyLearnedId(null);
+    }
+  }
+
+  async function onMuteLearned(item: LearnedInterest) {
+    setError(null);
+    setBusyLearnedId(item._id);
+    try {
+      const result = await muteLearnedInterestAction(item._id);
+      if ("error" in result) {
+        setError(result.error);
+        return;
+      }
+      setLearned((prev) => ({
+        topics: prev.topics.filter((entry) => entry._id !== item._id),
+        sources: prev.sources.filter((entry) => entry._id !== item._id),
+        muted: [
+          { ...item, status: "muted" },
+          ...prev.muted.filter((entry) => entry._id !== item._id),
+        ],
+      }));
+      router.refresh();
+    } catch (caught) {
+      setError(
+        caught instanceof Error ? caught.message : "Could not mute interest.",
+      );
+    } finally {
+      setBusyLearnedId(null);
+    }
+  }
+
+  async function onUnmuteLearned(item: LearnedInterest) {
+    setError(null);
+    setBusyLearnedId(item._id);
+    try {
+      const result = await unmuteLearnedInterestAction(item._id);
+      if ("error" in result) {
+        setError(result.error);
+        return;
+      }
+      setLearned((prev) => ({
+        ...prev,
+        muted: prev.muted.filter((entry) => entry._id !== item._id),
+      }));
+      router.refresh();
+    } catch (caught) {
+      setError(
+        caught instanceof Error ? caught.message : "Could not restore interest.",
+      );
+    } finally {
+      setBusyLearnedId(null);
     }
   }
 
@@ -374,6 +488,58 @@ function SettingsForm({ initial }: { initial: Draft }) {
             })}
           </VStack>
         ) : null}
+        {draft.autoLearnEnabled && learned.sources.length > 0 ? (
+          <VStack gap={2} paddingBlockStart={2}>
+            <Text type="supporting">
+              Learned from your reading — fades automatically if you stop reading them.
+            </Text>
+            <VStack as="ul" gap={0}>
+              {learned.sources.map((item) => (
+                <HStack
+                  as="li"
+                  key={item._id}
+                  gap={3}
+                  hAlign="between"
+                  vAlign="center"
+                  paddingBlock={2}
+                  className="border-b border-border last:border-b-0"
+                >
+                  <HStack gap={2} vAlign="center" wrap="wrap" className="min-w-0 flex-1">
+                    <Text maxLines={1} hasTruncateTooltip={false} weight="medium">
+                      {item.label}
+                    </Text>
+                    <Token label="Learned" size="sm" color="gray" />
+                    <Text type="supporting">
+                      {item.evidenceCount} articles · {item.distinctDays}d
+                    </Text>
+                  </HStack>
+                  <HStack gap={1} vAlign="center">
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      label={`Pin ${item.label}`}
+                      isDisabled={busyLearnedId === item._id}
+                      onClick={() => onPinLearned(item)}
+                    >
+                      Keep
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      label={`Mute ${item.label}`}
+                      isDisabled={busyLearnedId === item._id}
+                      onClick={() => onMuteLearned(item)}
+                    >
+                      Mute
+                    </Button>
+                  </HStack>
+                </HStack>
+              ))}
+            </VStack>
+          </VStack>
+        ) : null}
       </VStack>
 
       <VStack as="section" gap={3} aria-labelledby="topics-heading">
@@ -439,6 +605,46 @@ function SettingsForm({ initial }: { initial: Draft }) {
             ))}
           </HStack>
         ) : null}
+        {draft.autoLearnEnabled && learned.topics.length > 0 ? (
+          <VStack gap={2} paddingBlockStart={2}>
+            <Text type="supporting">
+              Learned from your reading — click to keep permanently, or remove to mute.
+            </Text>
+            <HStack as="ul" gap={2} wrap="wrap">
+              {learned.topics.map((item) => (
+                <VStack as="li" key={item._id}>
+                  <Token
+                    label={item.label}
+                    color="gray"
+                    isDisabled={busyLearnedId === item._id}
+                    onClick={() => onPinLearned(item)}
+                    onRemove={() => onMuteLearned(item)}
+                  />
+                </VStack>
+              ))}
+            </HStack>
+          </VStack>
+        ) : null}
+        {learned.muted.length > 0 ? (
+          <VStack gap={2} paddingBlockStart={2}>
+            <Text type="supporting">
+              Muted — excluded from discovery, briefs, and auto-learning. Click × to restore.
+            </Text>
+            <HStack as="ul" gap={2} wrap="wrap">
+              {learned.muted.map((item) => (
+                <VStack as="li" key={item._id}>
+                  <Token
+                    label={item.label}
+                    size="sm"
+                    color="gray"
+                    isDisabled={busyLearnedId === item._id}
+                    onRemove={() => onUnmuteLearned(item)}
+                  />
+                </VStack>
+              ))}
+            </HStack>
+          </VStack>
+        ) : null}
       </VStack>
 
       <VStack as="section" gap={3} aria-labelledby="discovery-heading">
@@ -473,12 +679,12 @@ function SettingsForm({ initial }: { initial: Draft }) {
               }}
             />
           </VStack>
-          <VStack padding={4}>
+          <VStack padding={4} className="border-b border-border">
             <Switch
               label="Research briefs"
               description={
                 draft.briefsEnabled
-                  ? "On — generates short briefs from themes in your reading history"
+                  ? "On — generates varied briefs from your reading and tracked topics"
                   : "Off — no automatic research briefs"
               }
               value={draft.briefsEnabled}
@@ -487,6 +693,24 @@ function SettingsForm({ initial }: { initial: Draft }) {
               width="100%"
               onChange={(checked) => {
                 setDraft({ ...draft, briefsEnabled: checked });
+                setSaved(false);
+              }}
+            />
+          </VStack>
+          <VStack padding={4}>
+            <Switch
+              label="Learn from my reading"
+              description={
+                draft.autoLearnEnabled
+                  ? "On — learns recurring topics and publications over multiple days, fading stale ones automatically"
+                  : "Off — uses only the topics and sources you add manually"
+              }
+              value={draft.autoLearnEnabled}
+              labelPosition="start"
+              labelSpacing="spread"
+              width="100%"
+              onChange={(checked) => {
+                setDraft({ ...draft, autoLearnEnabled: checked });
                 setSaved(false);
               }}
             />
@@ -546,10 +770,12 @@ function SettingsForm({ initial }: { initial: Draft }) {
 
 export function SettingsView({
   settings,
+  learned = null,
   loadError = null,
   safariEnabled = false,
 }: {
   settings: Preferences | null;
+  learned?: LearnedInterestsSnapshot | null;
   loadError?: string | null;
   safariEnabled?: boolean;
 }) {
@@ -560,7 +786,10 @@ export function SettingsView({
           Settings
         </Heading>
         {settings ? (
-          <SettingsForm initial={draftFromServer(settings)} />
+          <SettingsForm
+            initial={draftFromServer(settings)}
+            initialLearned={learned}
+          />
         ) : (
           <Text as="p" className="text-sm text-destructive" role="alert">
             {loadError ?? "Could not load settings."}

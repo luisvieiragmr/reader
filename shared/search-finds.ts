@@ -53,6 +53,7 @@ export type SearchFindsArgs = {
   apiKey: string;
   openaiApiKey?: string;
   topics: string[];
+  mutedTopics?: string[];
   sources: SourceLink[];
   hostAffinity?: Record<string, number>;
   fetcher?: (url: string) => Promise<Response>;
@@ -81,7 +82,7 @@ const llmRelevanceSchema = z.object({
 
 const TOPIC_SCORING_SYSTEM = `You score candidate articles for relevance to a reader's topics of interest.
 For each numbered candidate, output a relevance score from 0.0 to 1.0:
-- 0.0: completely unrelated to the reader's topics
+- 0.0: completely unrelated to the reader's topics, OR primarily about any muted topic listed
 - 0.2-0.4: only loosely or tangentially related
 - 0.5-0.75: meaningfully relevant (including closely related concepts, tools, or synonyms)
 - 0.8-1.0: directly focused on one or more of the reader's topics
@@ -283,6 +284,7 @@ export async function searchFindsDetailed(
       ? await scoreCandidatesWithLlm({
           openaiApiKey: args.openaiApiKey,
           topics: args.topics,
+          mutedTopics: args.mutedTopics,
           candidates: llmPool,
         })
       : undefined;
@@ -501,6 +503,7 @@ export function toStoredFinds(
 async function scoreCandidatesWithLlm(args: {
   openaiApiKey: string;
   topics: string[];
+  mutedTopics?: string[];
   candidates: CandidateFind[];
 }): Promise<Map<number, number> | undefined> {
   if (args.candidates.length === 0 || args.topics.length === 0) {
@@ -513,7 +516,11 @@ async function scoreCandidatesWithLlm(args: {
       const excerpt = candidate.excerpt ? ` — ${candidate.excerpt.slice(0, 160)}` : "";
       return `[${index}] ${candidate.title}${excerpt} (${candidate.host})`;
     });
-    const prompt = `Topics: ${args.topics.join(", ")}\n\nCandidates:\n${lines.join("\n")}`;
+    const mutedLine =
+      args.mutedTopics && args.mutedTopics.length > 0
+        ? `\nMuted topics (score 0.0): ${args.mutedTopics.join(", ")}`
+        : "";
+    const prompt = `Topics: ${args.topics.join(", ")}${mutedLine}\n\nCandidates:\n${lines.join("\n")}`;
 
     const result = await generateText({
       model: openai("gpt-5.4-mini"),

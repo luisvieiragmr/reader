@@ -1,7 +1,11 @@
 import { mutation } from "./_generated/server";
 import { v } from "convex/values";
 import { recordSignal } from "./activity";
+import { enqueueLearningCandidate } from "./learning";
 import { requireUserId } from "./lib/auth";
+
+const FINISH_PROGRESS = 80;
+const FINISH_DWELL_MS = 20_000;
 
 export const record = mutation({
   args: {
@@ -67,6 +71,14 @@ export const record = mutation({
       });
       if (signal) {
         await recordSignal(ctx, signal);
+        if (args.maxProgress >= FINISH_PROGRESS && dwellMs >= FINISH_DWELL_MS) {
+          await enqueueLearningCandidate(ctx, {
+            userId,
+            articleId: args.articleId,
+            reason: "finished",
+            now,
+          });
+        }
       }
       return null;
     }
@@ -75,15 +87,31 @@ export const record = mutation({
       return null;
     }
 
+    const totalDwellMs = existing.dwellMs + dwellMs;
+    const nextMaxProgress = Math.max(existing.maxProgress, args.maxProgress);
+    const wasFinished =
+      existing.maxProgress >= FINISH_PROGRESS &&
+      existing.dwellMs >= FINISH_DWELL_MS;
+    const isNowFinished =
+      nextMaxProgress >= FINISH_PROGRESS && totalDwellMs >= FINISH_DWELL_MS;
+
     await ctx.db.patch("engagement", existing._id, {
       lastOpenedAt: args.opened ? now : existing.lastOpenedAt,
       openCount: existing.openCount + (args.opened ? 1 : 0),
-      dwellMs: existing.dwellMs + dwellMs,
-      maxProgress: Math.max(existing.maxProgress, args.maxProgress),
+      dwellMs: totalDwellMs,
+      maxProgress: nextMaxProgress,
       updatedAt: now,
     });
     if (signal) {
       await recordSignal(ctx, signal);
+      if (!wasFinished && isNowFinished) {
+        await enqueueLearningCandidate(ctx, {
+          userId,
+          articleId: args.articleId,
+          reason: "finished",
+          now,
+        });
+      }
     }
     return null;
   },

@@ -172,3 +172,33 @@ test("writeResearchArticle throws when Exa returns no sourced article", async ()
     }),
   ).rejects.toThrow("Research returned no sourced article.");
 });
+
+test("buildResearchQueryConfig adapts systemPrompt, sectionGuidance, and objective by format and slot", () => {
+  const debate = buildResearchQueryConfig({
+    subject: "Microservices vs modular monoliths at scale",
+    format: "debate_map",
+    slot: "deepening",
+  });
+  expect(debate.format).toBe("debate_map");
+  expect(debate.systemPrompt).toContain("debate map");
+  expect(debate.objective).toContain("opposing sides");
+
+  const radar = buildResearchQueryConfig({
+    subject: "WebAssembly component model",
+    format: "state_of_play",
+    slot: "topic_radar",
+  });
+  expect(radar.format).toBe("state_of_play");
+  expect(radar.systemPrompt).toContain("state-of-play");
+  expect(radar.objective).toContain("last 30 to 90 days");
+
+  const fieldNote = buildResearchQueryConfig({
+    subject: "Formal verification for LLM-generated patches",
+    format: "field_note",
+    slot: "cross_pollination",
+  });
+  expect(fieldNote.format).toBe("field_note");
+  expect(fieldNote.systemPrompt).toContain("field note");
+  expect(fieldNote.sectionGuidance).toContain("Three to four concise sections");
+  expect(fieldNote.objective).toContain("intersection");
+});

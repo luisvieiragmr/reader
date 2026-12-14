@@ -11,7 +11,9 @@ import type {
   ArticleDetail,
   ArticleSummary,
   BriefProvenance,
+  BriefSummary,
   FindSummary,
+  LearnedInterestsSnapshot,
   Preferences,
 } from "@/lib/reader-api";
 import type { SourceFetchUpdate } from "../../shared/feed-discovery";
@@ -22,6 +24,7 @@ export type PreferenceInput = {
   topics: string[];
   enabled: boolean;
   briefsEnabled?: boolean;
+  autoLearnEnabled?: boolean;
   urls: string[];
 };
 
@@ -75,6 +78,13 @@ export function parsePreferences(body: unknown): PreferenceInput {
     throw new HttpError("Invalid briefs flag.", 400);
   }
   if (
+    "autoLearnEnabled" in record &&
+    record.autoLearnEnabled !== undefined &&
+    typeof record.autoLearnEnabled !== "boolean"
+  ) {
+    throw new HttpError("Invalid auto-learn flag.", 400);
+  }
+  if (
     !Array.isArray(record.urls) ||
     !record.urls.every((url) => typeof url === "string")
   ) {
@@ -84,10 +94,15 @@ export function parsePreferences(body: unknown): PreferenceInput {
     typeof record.briefsEnabled === "boolean"
       ? record.briefsEnabled
       : undefined;
+  const autoLearnEnabled =
+    typeof record.autoLearnEnabled === "boolean"
+      ? record.autoLearnEnabled
+      : undefined;
   return {
     topics: record.topics,
     enabled: record.enabled,
     ...(briefsEnabled !== undefined ? { briefsEnabled } : {}),
+    ...(autoLearnEnabled !== undefined ? { autoLearnEnabled } : {}),
     urls: record.urls,
   };
 }
@@ -226,9 +241,16 @@ export async function readLatestBrief(
   return await convex.query(api.articles.latestBrief, {});
 }
 
+export async function readRecentBriefs(
+  convex: ConvexHttpClient,
+  limit = 3,
+): Promise<BriefSummary[]> {
+  return await convex.query(api.articles.recentBriefs, { limit });
+}
+
 export async function readBriefs(
   convex: ConvexHttpClient,
-): Promise<ArticleSummary[]> {
+): Promise<BriefSummary[]> {
   return await convex.query(api.articles.listBriefs, {});
 }
 
@@ -238,6 +260,62 @@ export async function readBriefProvenance(
 ): Promise<BriefProvenance | null> {
   return await convex.query(api.research.briefProvenance, {
     articleId: articleId as Id<"articles">,
+  });
+}
+
+export async function setBriefFeedback(
+  convex: ConvexHttpClient,
+  articleId: string,
+  feedback: "helpful" | "dismissed",
+): Promise<void> {
+  if (!articleId.trim()) {
+    throw new HttpError("Invalid brief.", 400);
+  }
+  await convex.mutation(api.research.setBriefFeedback, {
+    articleId: articleId as Id<"articles">,
+    feedback,
+  });
+}
+
+export async function readLearnedInterests(
+  convex: ConvexHttpClient,
+): Promise<LearnedInterestsSnapshot> {
+  return await convex.query(api.learning.list, {});
+}
+
+export async function pinLearnedInterest(
+  convex: ConvexHttpClient,
+  id: string,
+): Promise<void> {
+  if (!id.trim()) {
+    throw new HttpError("Invalid learned interest.", 400);
+  }
+  await convex.mutation(api.learning.pin, {
+    id: id as Id<"learnedInterests">,
+  });
+}
+
+export async function muteLearnedInterest(
+  convex: ConvexHttpClient,
+  id: string,
+): Promise<void> {
+  if (!id.trim()) {
+    throw new HttpError("Invalid learned interest.", 400);
+  }
+  await convex.mutation(api.learning.mute, {
+    id: id as Id<"learnedInterests">,
+  });
+}
+
+export async function unmuteLearnedInterest(
+  convex: ConvexHttpClient,
+  id: string,
+): Promise<void> {
+  if (!id.trim()) {
+    throw new HttpError("Invalid learned interest.", 400);
+  }
+  await convex.mutation(api.learning.unmute, {
+    id: id as Id<"learnedInterests">,
   });
 }
 
@@ -374,8 +452,8 @@ async function searchAndStore(convex: ConvexHttpClient): Promise<number> {
     throw new Error("EXA_API_KEY is missing.");
   }
   const openaiApiKey = process.env.OPENAI_API_KEY;
-  const settings = await convex.query(api.settings.get, {});
-  if (settings.topics.length === 0 || settings.sources.length === 0) {
+  const discovery = await convex.query(api.settings.discoveryConfig, {});
+  if (discovery.topics.length === 0 || discovery.sources.length === 0) {
     throw new Error("Add topics and links, then save them.");
   }
   const [knownUrls, hostAffinity, pending] = await Promise.all([
@@ -386,8 +464,11 @@ async function searchAndStore(convex: ConvexHttpClient): Promise<number> {
   const result = await searchFindsDetailed({
     apiKey,
     ...(openaiApiKey ? { openaiApiKey } : {}),
-    topics: settings.topics,
-    sources: settings.sources,
+    topics: discovery.topics,
+    ...(discovery.mutedTopics.length > 0
+      ? { mutedTopics: discovery.mutedTopics }
+      : {}),
+    sources: discovery.sources,
     hostAffinity,
   });
   if (result.sourceUpdates.length > 0) {

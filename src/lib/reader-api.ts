@@ -1,6 +1,7 @@
 import type { SourceKind, SourceLink } from "../../shared/settings";
+import type { BriefFormat, BriefSlot } from "../../shared/research-subject";
 
-export type { SourceKind, SourceLink };
+export type { BriefFormat, BriefSlot, SourceKind, SourceLink };
 
 export class ApiError extends Error {
   readonly status: number;
@@ -15,9 +16,29 @@ export type Preferences = {
   topics: string[];
   enabled: boolean;
   briefsEnabled: boolean;
+  autoLearnEnabled: boolean;
   nextRunAt: number | null;
   sources: SourceLink[];
   persisted: boolean;
+};
+
+export type LearnedInterest = {
+  _id: string;
+  kind: "topic" | "source";
+  key: string;
+  label: string;
+  sourceUrl?: string;
+  status: "candidate" | "active" | "muted";
+  score: number;
+  evidenceCount: number;
+  distinctDays: number;
+  lastSeenAt: number;
+};
+
+export type LearnedInterestsSnapshot = {
+  topics: LearnedInterest[];
+  sources: LearnedInterest[];
+  muted: LearnedInterest[];
 };
 
 export type ArticleSummary = {
@@ -31,6 +52,13 @@ export type ArticleSummary = {
   excerpt?: string;
   imageUrl?: string;
   wordCount: number;
+};
+
+export type BriefSummary = ArticleSummary & {
+  domain?: string;
+  slot?: BriefSlot;
+  format?: BriefFormat;
+  feedback?: "helpful" | "dismissed";
 };
 
 export type ArticleDetail = ArticleSummary & {
@@ -54,6 +82,10 @@ export type FindSummary = {
 
 export type BriefProvenance = {
   subject: string;
+  domain?: string;
+  slot?: BriefSlot;
+  format?: BriefFormat;
+  feedback?: "helpful" | "dismissed";
   supportArticles: Array<{
     _id: string;
     title: string;

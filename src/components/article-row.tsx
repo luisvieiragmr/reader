@@ -113,8 +113,11 @@ export function ArticleRow({
     .join(" · ");
   const [saved, setSaved] = useState(Boolean(article.saved));
   const [saving, setSaving] = useState(false);
+  const isBrief = Boolean(article.url?.startsWith("urn:reader:brief:"));
   const showBookmark = !article.url?.startsWith("urn:reader:");
-  const showDismiss = Boolean(findId && onDismiss && !saved);
+  const showDismiss = Boolean(
+    onDismiss && ((findId && !saved) || isBrief),
+  );
 
   async function onSave() {
     if (saving || saved || !showBookmark) {

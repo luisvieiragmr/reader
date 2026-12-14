@@ -4,6 +4,7 @@ import {
   normalizeCitationUrl,
   type ResearchArticle,
 } from "./research-article";
+import type { BriefFormat, BriefSlot } from "./research-subject";
 
 export type SupportArticleContext = {
   title: string;
@@ -17,12 +18,16 @@ export type ResearchQueryArgs = {
   supportArticles?: SupportArticleContext[];
   topics?: string[];
   recentSubjects?: string[];
+  slot?: BriefSlot;
+  format?: BriefFormat;
 };
 
 export type ResearchQueryConfig = {
   query: string;
   objective: string;
   systemPrompt: string;
+  format: BriefFormat;
+  sectionGuidance: string;
 };
 
 export type WriteResearchArticleArgs = ResearchQueryArgs & {
@@ -43,10 +48,79 @@ English. No preamble.
 
 Five to eight sections, each several paragraphs of prose under a specific heading. Move through the subject: what it is and why it matters now, what has changed, where sources disagree, the evidence (figures, cases, mechanisms), and what is still unresolved. Prefer primary reporting and distinct viewpoints over repeated coverage of the same fact.`;
 
+const FORMAT_PROMPTS: Record<
+  BriefFormat,
+  { system: string; sectionGuidance: string }
+> = {
+  deep_dive: {
+    system: SYSTEM_PROMPT,
+    sectionGuidance:
+      "Five to eight sections that explore the subject in the order given in the system prompt.",
+  },
+  debate_map: {
+    system: `Write a sharp, balanced debate map exploring the strongest competing viewpoints on this subject for an informed reader.
+
+Use only the retrieved pages. Cite every concrete claim, figure, and quotation with a markdown link like [Publisher](https://…). Leave out claims you cannot verify. State each claim once.
+
+English. No preamble.
+
+Four to six sections, each several paragraphs of prose under a specific heading. Frame what is genuinely contested, steelman the two or three strongest opposing camps with their best primary evidence, pinpoint the exact empirical or architectural fault lines where they diverge, and explain what evidence or event would settle the disagreement.`,
+    sectionGuidance:
+      "Four to six sections mapping the competing viewpoints, evidence fault lines, and what could settle the debate.",
+  },
+  state_of_play: {
+    system: `Write an up-to-date state-of-play briefing on what has concretely shifted in this subject over the past few months.
+
+Use only the retrieved pages. Cite every concrete claim, figure, and quotation with a markdown link like [Publisher](https://…). Leave out claims you cannot verify. State each claim once.
+
+English. No preamble.
+
+Four to six sections, each several paragraphs of prose under a specific heading. Focus on recent inflection points, releases, policy or market shifts, concrete metrics and primary cases, second-order effects, and the specific milestones to watch next.`,
+    sectionGuidance:
+      "Four to six sections covering concrete recent shifts, metrics, second-order effects, and upcoming milestones.",
+  },
+  field_note: {
+    system: `Write a crisp, high-density field note exploring this focused thread for an informed reader (~600 to 900 words total).
+
+Use only the retrieved pages. Cite every concrete claim, figure, and quotation with a markdown link like [Publisher](https://…). Leave out claims you cannot verify. State each claim once.
+
+English. No preamble.
+
+Three to four concise sections, one to two tight paragraphs per section under a specific heading. Lead with the non-obvious mechanism or connection, ground it in primary evidence or real cases, note the main caveat or counterargument, and close with the sharpest open question.`,
+    sectionGuidance:
+      "Three to four concise sections (~600-900 words total) with high signal and zero filler.",
+  },
+};
+
+function baseObjectiveForSlot(
+  query: string,
+  slot: BriefSlot | undefined,
+  format: BriefFormat,
+): string {
+  switch (slot) {
+    case "topic_radar":
+      return `Gather the most significant primary reporting, releases, data, and expert commentary from the last 30 to 90 days on "${query}": concrete shifts, real metrics, competing interpretations, and what to watch next.`;
+    case "cross_pollination":
+      return `Gather primary sources, case studies, and technical or analytical writing that illuminate the intersection of "${query}": how ideas or mechanisms from one domain reshape the other, concrete examples, trade-offs, and open questions.`;
+    case "adjacent":
+      return `Gather primary reporting, research, and distinct viewpoints exploring "${query}" as an adjacent perspective: unexpected mechanisms, historical or cross-field parallels, contrarian critiques, and concrete evidence.`;
+    default:
+      if (format === "debate_map") {
+        return `Gather strong primary sources representing opposing sides of "${query}": competing empirical claims, concrete figures, steelmanned arguments from practitioners or researchers, and unresolved empirical fault lines.`;
+      }
+      if (format === "field_note") {
+        return `Gather concise, primary reporting and technical or empirical evidence on "${query}": the core mechanism, concrete examples or data, main counterargument, and key open question.`;
+      }
+      return `Gather recent primary reporting, data, and disagreeing viewpoints sufficient for one in-depth exploration of "${query}": what changed since, deeper mechanisms, counterarguments, primary evidence, and what remains unresolved.`;
+  }
+}
+
 export function buildResearchQueryConfig(
   args: ResearchQueryArgs,
 ): ResearchQueryConfig {
   const query = clean(args.subject);
+  const format: BriefFormat = args.format ?? "deep_dive";
+  const formatSpec = FORMAT_PROMPTS[format];
   const supportArticles = normalizeSupportArticles(args.supportArticles);
   const topics = uniqueCleanList(args.topics, MAX_TOPICS);
   const recentSubjects = uniqueCleanList(
@@ -55,7 +129,7 @@ export function buildResearchQueryConfig(
   );
 
   const objectiveParts: string[] = [
-    `Gather recent primary reporting, data, and disagreeing viewpoints sufficient for one in-depth exploration of "${query}": what changed since, deeper mechanisms, counterarguments, primary evidence, and what remains unresolved.`,
+    baseObjectiveForSlot(query, args.slot, format),
   ];
 
   if (supportArticles.length > 0) {
@@ -79,7 +153,7 @@ export function buildResearchQueryConfig(
     );
   }
 
-  const systemParts: string[] = [SYSTEM_PROMPT];
+  const systemParts: string[] = [formatSpec.system];
 
   if (supportArticles.length > 0) {
     const readDetails = supportArticles
@@ -110,6 +184,8 @@ export function buildResearchQueryConfig(
     query,
     objective: truncateObjective(objectiveParts.join("\n\n")),
     systemPrompt: systemParts.join("\n\n"),
+    format,
+    sectionGuidance: formatSpec.sectionGuidance,
   };
 }
 
@@ -132,8 +208,7 @@ export async function writeResearchArticle(
         },
         sections: {
           type: "array",
-          description:
-            "Five to eight sections that explore the subject in the order given in the system prompt.",
+          description: config.sectionGuidance,
           items: {
             type: "object",
             properties: {
@@ -145,7 +220,7 @@ export async function writeResearchArticle(
               text: {
                 type: "string",
                 description:
-                  "Several paragraphs of markdown prose. Cite every concrete claim with a markdown link. No bullet lists.",
+                  "Paragraphs of markdown prose. Cite every concrete claim with a markdown link. No bullet lists.",
               },
             },
             required: ["heading", "text"],
@@ -193,7 +268,9 @@ function normalizeSupportArticles(
     if (!title) {
       continue;
     }
-    const url = article.url ? normalizeCitationUrl(article.url) ?? undefined : undefined;
+    const url = article.url
+      ? (normalizeCitationUrl(article.url) ?? undefined)
+      : undefined;
     const source = article.source ? clean(article.source) : undefined;
     const excerpt = article.excerpt
       ? clean(article.excerpt).slice(0, MAX_EXCERPT_LENGTH)
@@ -235,7 +312,10 @@ function formatSupportLine(
   return base;
 }
 
-function uniqueCleanList(values: string[] | undefined, limit: number): string[] {
+function uniqueCleanList(
+  values: string[] | undefined,
+  limit: number,
+): string[] {
   if (!values || values.length === 0) {
     return [];
   }

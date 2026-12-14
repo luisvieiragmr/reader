@@ -7,7 +7,11 @@ import { HStack, VStack } from "@astryxdesign/core/Stack";
 import { Text } from "@astryxdesign/core/Text";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { collectArticlesNow, dismissFindAction } from "@/app/actions";
+import {
+  collectArticlesNow,
+  dismissFindAction,
+  setBriefFeedbackAction,
+} from "@/app/actions";
 import { AppChrome } from "@/components/app-chrome";
 import { ArticleRow } from "@/components/article-row";
 import {
@@ -19,8 +23,10 @@ import {
   ApiError,
   readerApi,
   type ArticleSummary,
+  type BriefSummary,
   type FindSummary,
 } from "@/lib/reader-api";
+import { briefFormatLabel } from "../../shared/research-subject";
 import { cleanDisplayText, hostOf } from "../../shared/text-clean";
 
 type Find = FindSummary;
@@ -154,11 +160,13 @@ export function HomeView({
   finds,
   articles,
   brief = null,
+  briefs = [],
   loadError = null,
 }: {
   finds: Find[];
   articles: ArticleSummary[];
-  brief?: ArticleSummary | null;
+  brief?: BriefSummary | null;
+  briefs?: BriefSummary[];
   loadError?: string | null;
 }) {
   const router = useRouter();
@@ -170,6 +178,11 @@ export function HomeView({
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(loadError);
   const [dismissedIds, setDismissedIds] = useState<string[]>([]);
+  const [dismissedBriefIds, setDismissedBriefIds] = useState<string[]>([]);
+  const allBriefs = briefs.length > 0 ? briefs : brief ? [brief] : [];
+  const visibleBriefs = allBriefs.filter(
+    (item) => !dismissedBriefIds.includes(item._id),
+  );
   const visibleFinds = finds.filter((find) => !dismissedIds.includes(find._id));
   const pendingKey = visibleFinds
     .filter((find) => !find.articleId)
@@ -291,10 +304,33 @@ export function HomeView({
     }
   }
 
+  async function onDismissBrief(articleId: string) {
+    setError(null);
+    setDismissedBriefIds((prev) =>
+      prev.includes(articleId) ? prev : [...prev, articleId],
+    );
+    try {
+      const result = await setBriefFeedbackAction(articleId, "dismissed");
+      if ("error" in result) {
+        setDismissedBriefIds((prev) => prev.filter((id) => id !== articleId));
+        setError(result.error);
+        return;
+      }
+      router.refresh();
+    } catch (caught) {
+      setDismissedBriefIds((prev) => prev.filter((id) => id !== articleId));
+      setError(
+        caught instanceof Error
+          ? caught.message
+          : "Could not dismiss that brief.",
+      );
+    }
+  }
+
   const highlights = selectHighlights(visibleFinds, HIGHLIGHT_COUNT);
   const highlightIds = new Set(highlights.map((find) => find._id));
   const listFinds = visibleFinds.filter((find) => !highlightIds.has(find._id));
-  const hasArticleItems = Boolean(brief) || listFinds.length > 0;
+  const hasArticleItems = visibleBriefs.length > 0 || listFinds.length > 0;
   const showArticlesSection =
     hasArticleItems ||
     visibleFinds.length === 0 ||
@@ -397,25 +433,32 @@ export function HomeView({
             )}
             {hasArticleItems ? (
               <VStack as="ul" gap={0}>
-                {brief && (
-                  <ArticleRow
-                    key={brief._id}
-                    article={{
-                      title: brief.title,
-                      href: `/read/${brief._id}`,
-                      url: brief.url,
-                      saved: articles.some(
-                        (article) => article.url === brief.url,
-                      ),
-                      source: brief.source || "Brief",
-                      host: hostOf(brief.url),
-                      imageUrl: brief.imageUrl,
-                      excerpt: brief.excerpt,
-                      publishedAt: brief.publishedAt,
-                      wordCount: brief.wordCount,
-                    }}
-                  />
-                )}
+                {visibleBriefs.map((item) => {
+                  const baseSource = item.source || "Brief";
+                  const sourceLabel = item.format
+                    ? `${baseSource} · ${briefFormatLabel(item.format)}`
+                    : baseSource;
+                  return (
+                    <ArticleRow
+                      key={item._id}
+                      onDismiss={() => onDismissBrief(item._id)}
+                      article={{
+                        title: item.title,
+                        href: `/read/${item._id}`,
+                        url: item.url,
+                        saved: articles.some(
+                          (article) => article.url === item.url,
+                        ),
+                        source: sourceLabel,
+                        host: hostOf(item.url),
+                        imageUrl: item.imageUrl,
+                        excerpt: item.excerpt,
+                        publishedAt: item.publishedAt,
+                        wordCount: item.wordCount,
+                      }}
+                    />
+                  );
+                })}
                 {listFinds.map((find) => (
                   <ArticleRow
                     key={find._id}

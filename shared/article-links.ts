@@ -1,5 +1,5 @@
-import { isKnownAggregatorHost } from "./feed-discovery";
 import {
+  isKnownAggregatorHost,
   normalizeSourceUrl,
   type SourceKind,
   type SourceLink,

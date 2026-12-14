@@ -5,7 +5,7 @@ import { BriefsView } from "@/components/briefs-view";
 import { LoginSurface } from "@/components/login-surface";
 import { Skeleton } from "@/components/ui/skeleton";
 import { readerErrorMessage } from "@/lib/convex-request";
-import type { ArticleSummary } from "@/lib/reader-api";
+import type { BriefSummary } from "@/lib/reader-api";
 import { openViewer, readBriefs } from "@/lib/reader-server";
 
 export const maxDuration = 60;
@@ -38,7 +38,7 @@ async function BriefsContent() {
     return <LoginSurface />;
   }
 
-  let briefs: ArticleSummary[] = [];
+  let briefs: BriefSummary[] = [];
   let loadError: string | null = null;
   try {
     briefs = await readBriefs(viewer.convex);

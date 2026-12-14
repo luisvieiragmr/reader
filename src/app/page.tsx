@@ -4,12 +4,16 @@ import { LandingPage } from "@/components/landing/landing-page";
 import { HomeView } from "@/components/home-view";
 import { Skeleton } from "@/components/ui/skeleton";
 import { readerErrorMessage } from "@/lib/convex-request";
-import type { ArticleSummary, FindSummary } from "@/lib/reader-api";
+import type {
+  ArticleSummary,
+  BriefSummary,
+  FindSummary,
+} from "@/lib/reader-api";
 import {
   openViewer,
   readArticles,
   readFinds,
-  readLatestBrief,
+  readRecentBriefs,
 } from "@/lib/reader-server";
 
 export const maxDuration = 60;
@@ -65,13 +69,13 @@ async function HomeContent() {
 
   let finds: FindSummary[] = [];
   let articles: ArticleSummary[] = [];
-  let brief: ArticleSummary | null = null;
+  let briefs: BriefSummary[] = [];
   let loadError: string | null = null;
   try {
-    [finds, articles, brief] = await Promise.all([
+    [finds, articles, briefs] = await Promise.all([
       readFinds(viewer.convex),
       readArticles(viewer.convex),
-      readLatestBrief(viewer.convex),
+      readRecentBriefs(viewer.convex, 3),
     ]);
   } catch (error) {
     loadError = readerErrorMessage(error, "Could not collect articles.");
@@ -81,7 +85,7 @@ async function HomeContent() {
     <HomeView
       finds={finds}
       articles={articles}
-      brief={brief}
+      briefs={briefs}
       loadError={loadError}
     />
   );

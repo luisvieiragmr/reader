@@ -14,6 +14,8 @@ import type * as collect from "../collect.js";
 import type * as crons from "../crons.js";
 import type * as engagement from "../engagement.js";
 import type * as finds from "../finds.js";
+import type * as learning from "../learning.js";
+import type * as learningAction from "../learningAction.js";
 import type * as lib_auth from "../lib/auth.js";
 import type * as lib_validators from "../lib/validators.js";
 import type * as research from "../research.js";
@@ -34,6 +36,8 @@ declare const fullApi: ApiFromModules<{
   crons: typeof crons;
   engagement: typeof engagement;
   finds: typeof finds;
+  learning: typeof learning;
+  learningAction: typeof learningAction;
   "lib/auth": typeof lib_auth;
   "lib/validators": typeof lib_validators;
   research: typeof research;

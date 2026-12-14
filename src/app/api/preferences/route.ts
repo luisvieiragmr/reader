@@ -54,6 +54,7 @@ export async function DELETE(request: Request): Promise<Response> {
       topics: [],
       enabled: false,
       briefsEnabled: false,
+      autoLearnEnabled: true,
       nextRunAt: null,
       sources: [],
       persisted: false,

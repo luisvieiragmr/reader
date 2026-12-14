@@ -70,3 +70,33 @@ test("keeps the strongest signals up to the limit", () => {
     "a3",
   ]);
 });
+
+test("skips consumed signals and rewards multi-day recurrence over single-session bursts", () => {
+  const day1 = Date.parse("2026-11-10T10:00:00Z");
+  const day2 = Date.parse("2026-11-12T10:00:00Z");
+  const day3 = Date.parse("2026-11-14T10:00:00Z");
+
+  const ranked = rankSignals([
+    row("consumed", { saved: true, updatedAt: day3, consumedAt: day3 }),
+    row("single_day", {
+      saved: true,
+      updatedAt: day3,
+      dayKeys: ["2026-11-14"],
+    }),
+    row("multi_day", {
+      saved: true,
+      updatedAt: day1,
+      dayKeys: ["2026-11-10", "2026-11-12"],
+    }),
+    row("multi_day", {
+      dwellMs: 25_000,
+      maxProgress: 85,
+      updatedAt: day2,
+      dayKeys: ["2026-11-12"],
+    }),
+  ]);
+
+  expect(ranked.map((s) => s.articleId)).toEqual(["multi_day", "single_day"]);
+  expect(ranked[0].distinctDays).toBe(2);
+  expect(ranked[0].weight).toBeGreaterThan(ranked[1].weight);
+});

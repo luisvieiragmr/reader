@@ -9,6 +9,7 @@ import schema from "./schema";
 const modules = import.meta.glob("./**/*.ts");
 
 const HOUR = 60 * 60 * 1000;
+const INTERVAL = 10 * HOUR;
 const DAY = 24 * HOUR;
 const T0 = Date.parse("2026-11-13T10:00:00Z");
 const issuer = "https://clerk.example.com";
@@ -109,7 +110,7 @@ test("saves and reads land in one window and arm a brief a day later", async () 
   expect(await activity(t)).toMatchObject({
     windowStart: T0,
     researchFrom: T0,
-    researchDueAt: T0 + DAY,
+    researchDueAt: T0 + INTERVAL,
     idle: false,
   });
   const rows = await signals(t);
@@ -153,12 +154,12 @@ test("a claim reads only the windows before it", async () => {
     maxProgress: 100,
   });
 
-  const claimedAt = T0 + DAY + 30 * 60_000;
+  const claimedAt = T0 + INTERVAL + 30 * 60_000;
   const run = await claim(t, claimedAt);
   expect(run).toEqual({ userId, from: T0, to: claimedAt });
   expect(await activity(t)).toMatchObject({
     windowStart: claimedAt,
-    researchDueAt: claimedAt + DAY,
+    researchDueAt: claimedAt + INTERVAL,
     claimedAt,
   });
 
@@ -178,10 +179,11 @@ test("a claim reads only the windows before it", async () => {
   expect(await t.query(internal.research.prepare, { ...run, to: 1 })).toBeNull();
 });
 
-test("a written brief stays out of Saved and closes its window", async () => {
+test("a written brief stays out of Saved and consumes only its supportIds so other threads survive", async () => {
   const { t, user } = setup();
-  await user.mutation(api.articles.save, saved(1));
-  const claimedAt = T0 + DAY;
+  const usedId = await user.mutation(api.articles.save, saved(1));
+  const survivingId = await user.mutation(api.articles.save, saved(99));
+  const claimedAt = T0 + INTERVAL;
   const run = await claim(t, claimedAt);
   vi.setSystemTime(claimedAt + 60_000);
   const nextId = await user.mutation(api.articles.save, saved(2));
@@ -190,7 +192,10 @@ test("a written brief stays out of Saved and closes its window", async () => {
     ...run,
     status: "done",
     subject: "AI agents in application development",
-    supportIds: [],
+    domain: "ai-agents",
+    slot: "deepening",
+    format: "deep_dive",
+    supportIds: [usedId],
     article: brief,
   });
   expect(briefId).not.toBeNull();
@@ -199,25 +204,44 @@ test("a written brief stays out of Saved and closes its window", async () => {
   });
   expect(stored).toMatchObject({
     origin: "brief",
-    url: `urn:reader:brief:2026-11-14-${claimedAt}`,
+    url: `urn:reader:brief:2026-11-13-${claimedAt}`,
     source: "Brief",
     bodyHtml: brief.body,
   });
   expect((await user.query(api.articles.list, {})).map((row) => row.title)).toEqual([
     "Article 2",
+    "Article 99",
     "Article 1",
   ]);
   expect((await user.query(api.articles.latestBrief, {}))?._id).toBe(briefId);
   expect(await activity(t)).toMatchObject({
-    researchFrom: claimedAt,
+    researchFrom: T0,
     claimedAt: null,
     attempts: 0,
   });
-  expect((await signals(t)).map((row) => row.articleId)).toEqual([nextId]);
+
+  // usedId is marked consumed, while survivingId and nextId remain active for the next brief!
+  const allSignals = await signals(t);
+  expect(allSignals.find((row) => row.articleId === usedId)?.consumedAt).toBe(
+    claimedAt,
+  );
+  expect(
+    allSignals.find((row) => row.articleId === survivingId)?.consumedAt,
+  ).toBeUndefined();
+  expect(
+    allSignals.find((row) => row.articleId === nextId)?.consumedAt,
+  ).toBeUndefined();
+
+  // On the next claim, only survivingId and nextId appear in prepared signals.
+  const nextRun = await claim(t, claimedAt + INTERVAL);
+  const nextPrepared = await t.query(internal.research.prepare, nextRun);
+  expect(nextPrepared?.map((s) => s.articleId).sort()).toEqual(
+    [survivingId, nextId].sort(),
+  );
 
   await t.run(async (ctx) => {
     const fields = {
-      url: `urn:reader:brief:2026-11-14-${claimedAt}`,
+      url: `urn:reader:brief:2026-11-13-${claimedAt}`,
       ...brief,
       bodyHtml: brief.body,
     };
@@ -237,10 +261,10 @@ test("a written brief stays out of Saved and closes its window", async () => {
   ).toBeNull();
 });
 
-test("a failed run retries in an hour, then waits a day", async () => {
+test("a failed run retries in an hour, then waits the research interval", async () => {
   const { t, user } = setup();
   await user.mutation(api.articles.save, saved(1));
-  const claimedAt = T0 + DAY;
+  const claimedAt = T0 + INTERVAL;
   const run = await claim(t, claimedAt);
 
   await t.mutation(internal.research.fail, { ...run, error: "Exa timed out" });
@@ -263,7 +287,7 @@ test("a failed run retries in an hour, then waits a day", async () => {
   await t.mutation(internal.research.fail, { ...second, error: "Exa timed out" });
   expect(await activity(t)).toMatchObject({
     attempts: 0,
-    researchDueAt: near(retriedAt + DAY),
+    researchDueAt: near(retriedAt + INTERVAL),
     researchFrom: T0,
   });
   const runs = await t.run(async (ctx) => ctx.db.query("researchRuns").take(5));
@@ -297,29 +321,29 @@ test("a skipped run goes idle and wakes immediately when 2+ distinct articles ex
   });
 });
 
-test("an idle user with fewer than 2 distinct recent articles waits 24h on wakeup", async () => {
+test("an idle user with fewer than 2 distinct recent articles waits the research interval on wakeup", async () => {
   const { t, user } = setup();
   await user.mutation(api.articles.save, saved(1));
-  const claimedAt = T0 + DAY;
+  const claimedAt = T0 + INTERVAL;
   const run = await claim(t, claimedAt);
   await t.mutation(internal.research.complete, { ...run, status: "skipped" });
 
-  // 10 days later, saved(1) is outside the 7d lookback; saving saved(2) gives only 1 recent article.
-  const wakeAt = claimedAt + 10 * DAY;
+  // 16 days later, saved(1) is outside the 14d lookback; saving saved(2) gives only 1 recent article.
+  const wakeAt = claimedAt + 16 * DAY;
   vi.setSystemTime(wakeAt);
   await user.mutation(api.articles.save, saved(2));
   expect(await activity(t)).toMatchObject({
     idle: false,
-    researchDueAt: near(wakeAt + DAY),
+    researchDueAt: near(wakeAt + INTERVAL),
   });
 });
 
-test("an idle user opening a 2nd article at 0% progress waits 24h instead of looping immediately", async () => {
+test("an idle user opening a 2nd article at 0% progress waits the research interval instead of looping immediately", async () => {
   const { t, user } = setup();
   await user.mutation(api.articles.save, saved(1));
   const found2 = await insertArticle(t, 2, "found");
   const found3 = await insertArticle(t, 3, "found");
-  const claimedAt = T0 + DAY;
+  const claimedAt = T0 + INTERVAL;
   const run = await claim(t, claimedAt);
   await t.mutation(internal.research.complete, { ...run, status: "skipped" });
 
@@ -334,7 +358,7 @@ test("an idle user opening a 2nd article at 0% progress waits 24h instead of loo
   });
   expect(await activity(t)).toMatchObject({
     idle: false,
-    researchDueAt: near(openAt + DAY),
+    researchDueAt: near(openAt + INTERVAL),
   });
 
   // Return to idle, then record a qualified read (>=10% progress) -> wakes immediately!
@@ -447,7 +471,11 @@ test("respects briefsEnabled / enabled preferences while preserving default when
   expect(await t.query(internal.research.prepareContext, run)).toEqual({
     signals: [],
     recentSubjects: [],
+    recentRuns: [],
     topics: ["AI"],
+    learnedTopics: [],
+    mutedTopics: [],
+    canRunTopicRadar: false,
     disabled: true,
   });
 });
@@ -583,8 +611,8 @@ test("skipped runs clean up expired signals and cleanup schedules continuation p
   const art1 = await user.mutation(api.articles.save, saved(1));
   const art2 = await insertArticle(t, 2, "found");
 
-  // Insert one signal older than 7d lookback and one recent signal.
-  const skippedAt = T0 + 10 * DAY;
+  // Insert one signal older than 14d lookback and one recent signal.
+  const skippedAt = T0 + 16 * DAY;
   await t.run(async (ctx) => {
     await ctx.db.insert("signals", {
       userId,
@@ -601,7 +629,7 @@ test("skipped runs clean up expired signals and cleanup schedules continuation p
   const run = await claim(t, skippedAt);
   await t.mutation(internal.research.complete, { ...run, status: "skipped" });
 
-  // art1 signal at T0 (10 days old) was deleted; art2 signal (2 days old) remains.
+  // art1 signal at T0 (16 days old) was deleted; art2 signal (2 days old) remains.
   const remaining = await signals(t);
   expect(remaining.map((r) => r.articleId)).toEqual([art2]);
 
@@ -640,4 +668,98 @@ test("skipped runs clean up expired signals and cleanup schedules continuation p
     { userId, before: 1000 },
   );
   expect(deletedSecondBatch).toBe(5);
+});
+
+test("setBriefFeedback hides dismissed brief from recentBriefs, penalizes learned domain, and refuses other users", async () => {
+  const { t, user } = setup();
+  const other = t.withIdentity({
+    issuer,
+    subject: "other",
+    tokenIdentifier: `${issuer}|other`,
+  });
+
+  await user.mutation(api.articles.save, saved(1));
+  await user.mutation(api.articles.save, saved(2));
+
+  await t.run(async (ctx) => {
+    await ctx.db.insert("learnedInterests", {
+      userId,
+      kind: "topic",
+      key: "consumer hardware",
+      label: "Consumer hardware",
+      status: "active",
+      score: 3.0,
+      evidenceCount: 3,
+      distinctDays: 2,
+      lastDayKey: "2026-11-13",
+      lastSeenAt: T0,
+      lastUpdatedAt: T0,
+      sampleArticleIds: [],
+    });
+  });
+
+  const firstRun = await claim(t, T0 + INTERVAL);
+  const firstId = (await t.mutation(internal.research.complete, {
+    ...firstRun,
+    status: "done",
+    subject: "Ergonomic desk chairs and hardware trends",
+    domain: "consumer-hardware",
+    slot: "deepening",
+    format: "field_note",
+    supportIds: [],
+    article: { ...brief, title: "Brief 1" },
+  })) as Id<"articles">;
+
+  const secondRun = await claim(t, T0 + 2 * INTERVAL);
+  const secondId = (await t.mutation(internal.research.complete, {
+    ...secondRun,
+    status: "done",
+    subject: "Distributed SQLite replication",
+    domain: "databases",
+    slot: "topic_radar",
+    format: "state_of_play",
+    supportIds: [],
+    article: { ...brief, title: "Brief 2" },
+  })) as Id<"articles">;
+
+  expect(
+    (await user.query(api.articles.recentBriefs, { limit: 3 })).map(
+      (b) => b._id,
+    ),
+  ).toEqual([secondId, firstId]);
+
+  await expect(
+    other.mutation(api.research.setBriefFeedback, {
+      articleId: firstId,
+      feedback: "dismissed",
+    }),
+  ).rejects.toThrow("Brief not found.");
+
+  await user.mutation(api.research.setBriefFeedback, {
+    articleId: firstId,
+    feedback: "dismissed",
+  });
+
+  // Dismissed brief is hidden from recentBriefs on Home.
+  expect(
+    (await user.query(api.articles.recentBriefs, { limit: 3 })).map(
+      (b) => b._id,
+    ),
+  ).toEqual([secondId]);
+
+  // Provenance records feedback and learned domain score was reduced.
+  const provenance = await user.query(api.research.briefProvenance, {
+    articleId: firstId,
+  });
+  expect(provenance?.feedback).toBe("dismissed");
+
+  const learnedAfter = await t.run(async (ctx) =>
+    ctx.db
+      .query("learnedInterests")
+      .withIndex("by_user_and_kind_and_key", (q) =>
+        q.eq("userId", userId).eq("kind", "topic").eq("key", "consumer hardware"),
+      )
+      .unique(),
+  );
+  expect(learnedAfter?.score).toBeLessThan(2.0);
 });

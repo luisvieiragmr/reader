@@ -4,11 +4,11 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { api, internal } from "./_generated/api";
 import schema from "./schema";
 
-const inferSubjectMock = vi.fn();
+const planBriefMock = vi.fn();
 const writeResearchArticleMock = vi.fn();
 
 vi.mock("../shared/research-infer", () => ({
-  inferSubject: (...args: unknown[]) => inferSubjectMock(...args),
+  planBrief: (...args: unknown[]) => planBriefMock(...args),
 }));
 
 vi.mock("../shared/research-search", () => ({
@@ -24,7 +24,7 @@ const T0 = Date.parse("2026-11-15T10:00:00Z");
 const HOUR = 60 * 60 * 1000;
 
 beforeEach(() => {
-  inferSubjectMock.mockReset();
+  planBriefMock.mockReset();
   writeResearchArticleMock.mockReset();
   vi.stubEnv("EXA_API_KEY", "exa-test-key");
   vi.stubEnv("OPENAI_API_KEY", "openai-test-key");
@@ -34,7 +34,7 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
-test("runForUser passes recentSubjects, topics, and supportArticles through inferSubject and writeResearchArticle", async () => {
+test("runForUser passes recentRuns, topics, learned/muted topics, and supportArticles through planBrief and writeResearchArticle", async () => {
   const t = convexTest(schema, modules);
   const user = t.withIdentity({ issuer, subject, tokenIdentifier: userId });
 
@@ -105,8 +105,11 @@ test("runForUser passes recentSubjects, topics, and supportArticles through infe
     return { articleA: a, articleB: b, articleC: c };
   });
 
-  inferSubjectMock.mockResolvedValue({
+  planBriefMock.mockResolvedValue({
     subject: "Production SQLite write concurrency and replication",
+    domain: "databases",
+    slot: "deepening",
+    format: "debate_map",
     supportIds: [articleA, articleB],
   });
 
@@ -123,12 +126,15 @@ test("runForUser passes recentSubjects, topics, and supportArticles through infe
     to: T0,
   });
 
-  expect(inferSubjectMock).toHaveBeenCalledTimes(1);
-  expect(inferSubjectMock).toHaveBeenCalledWith(
+  expect(planBriefMock).toHaveBeenCalledTimes(1);
+  expect(planBriefMock).toHaveBeenCalledWith(
     expect.objectContaining({
       apiKey: "openai-test-key",
+      now: T0,
       recentSubjects: ["Postgres vacuum tuning"],
-      topics: ["Databases", "SQLite"],
+      manualTopics: ["Databases", "SQLite"],
+      learnedTopics: [],
+      mutedTopics: [],
       signals: expect.arrayContaining([
         expect.objectContaining({ articleId: articleA }),
         expect.objectContaining({ articleId: articleB }),
@@ -141,6 +147,8 @@ test("runForUser passes recentSubjects, topics, and supportArticles through infe
   expect(writeResearchArticleMock).toHaveBeenCalledWith({
     apiKey: "exa-test-key",
     subject: "Production SQLite write concurrency and replication",
+    slot: "deepening",
+    format: "debate_map",
     topics: ["Databases", "SQLite"],
     recentSubjects: ["Postgres vacuum tuning"],
     supportArticles: expect.arrayContaining([
@@ -165,12 +173,18 @@ test("runForUser passes recentSubjects, topics, and supportArticles through infe
   const briefs = await user.query(api.articles.listBriefs, {});
   expect(briefs).toHaveLength(1);
   expect(briefs[0].title).toBe("Production SQLite beyond single-node myths");
+  expect(briefs[0].slot).toBe("deepening");
+  expect(briefs[0].format).toBe("debate_map");
+  expect(briefs[0].domain).toBe("databases");
 
   const provenance = await user.query(api.research.briefProvenance, {
     articleId: briefs[0]._id,
   });
   expect(provenance).toEqual({
     subject: "Production SQLite write concurrency and replication",
+    domain: "databases",
+    slot: "deepening",
+    format: "debate_map",
     supportArticles: expect.arrayContaining([
       {
         _id: articleA,
@@ -237,7 +251,7 @@ test("runForUser skips cleanly when briefs are disabled", async () => {
     to: T0,
   });
 
-  expect(inferSubjectMock).not.toHaveBeenCalled();
+  expect(planBriefMock).not.toHaveBeenCalled();
   expect(writeResearchArticleMock).not.toHaveBeenCalled();
 
   const runs = await t.run(async (ctx) =>
@@ -272,8 +286,67 @@ test("runForUser returns null without mutating when claim is stale", async () =>
     to: T0,
   });
   expect(result).toBeNull();
-  expect(inferSubjectMock).not.toHaveBeenCalled();
+  expect(planBriefMock).not.toHaveBeenCalled();
 
   const runs = await t.run(async (ctx) => ctx.db.query("researchRuns").take(5));
   expect(runs).toHaveLength(0);
+});
+
+test("runForUser can run a topic_radar brief when signals are sparse but topics exist", async () => {
+  const t = convexTest(schema, modules);
+  const user = t.withIdentity({ issuer, subject, tokenIdentifier: userId });
+
+  await t.run(async (ctx) => {
+    await ctx.db.insert("preferences", {
+      userId,
+      topics: ["Compilers", "Distributed systems"],
+      enabled: true,
+      briefsEnabled: true,
+      nextRunAt: null,
+    });
+    await ctx.db.insert("activity", {
+      userId,
+      windowStart: T0,
+      researchFrom: T0 - 24 * HOUR,
+      researchDueAt: T0 + 10 * HOUR,
+      claimedAt: T0,
+      idle: false,
+      attempts: 0,
+    });
+  });
+
+  planBriefMock.mockResolvedValue({
+    subject: "Recent LLVM compile-time optimization shifts",
+    domain: "compilers",
+    slot: "topic_radar",
+    format: "state_of_play",
+    supportIds: [],
+  });
+
+  writeResearchArticleMock.mockResolvedValue({
+    title: "What changed in LLVM compile times this quarter",
+    body: "## Compile times\n\nNumbers from [LLVM](https://llvm.org/blog).",
+    excerpt: "New benchmarks from recent LLVM releases.",
+    wordCount: 380,
+  });
+
+  await t.action(internal.researchAction.runForUser, {
+    userId,
+    from: T0 - 24 * HOUR,
+    to: T0,
+  });
+
+  expect(planBriefMock).toHaveBeenCalledTimes(1);
+  expect(writeResearchArticleMock).toHaveBeenCalledWith(
+    expect.objectContaining({
+      slot: "topic_radar",
+      format: "state_of_play",
+      supportArticles: [],
+    }),
+  );
+
+  const recent = await user.query(api.articles.recentBriefs, { limit: 3 });
+  expect(recent).toHaveLength(1);
+  expect(recent[0].slot).toBe("topic_radar");
+  expect(recent[0].format).toBe("state_of_play");
 });

@@ -52,14 +52,25 @@ describe("parsePreferences", () => {
         topics: ["AI"],
         enabled: true,
         briefsEnabled: false,
+        autoLearnEnabled: false,
         urls: ["https://simonwillison.net/"],
       }),
     ).toEqual({
       topics: ["AI"],
       enabled: true,
       briefsEnabled: false,
+      autoLearnEnabled: false,
       urls: ["https://simonwillison.net/"],
     });
+
+    expect(() =>
+      parsePreferences({
+        topics: ["AI"],
+        enabled: true,
+        autoLearnEnabled: "yes",
+        urls: ["https://simonwillison.net/"],
+      }),
+    ).toThrow("Invalid auto-learn flag.");
 
     expect(() =>
       parsePreferences({
@@ -115,12 +126,10 @@ describe("collectSearch", () => {
     const { client, query, mutation } = mockConvex();
     query.mockImplementation(async (ref: FunctionReference<"query">) => {
       const name = getFunctionName(ref);
-      if (name === getFunctionName(api.settings.get)) {
+      if (name === getFunctionName(api.settings.discoveryConfig)) {
         return {
           topics: ["AI"],
-          enabled: true,
-          briefsEnabled: true,
-          nextRunAt: null,
+          mutedTopics: [],
           sources: [
             { url: "https://simonwillison.net/", host: "simonwillison.net" },
           ],

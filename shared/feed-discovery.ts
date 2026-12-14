@@ -1,25 +1,17 @@
 import { DOMParser, parseHTML } from "linkedom";
-import { normalizeSourceUrl, type SourceKind, type SourceLink } from "./settings";
+import {
+  isKnownAggregatorHost,
+  KNOWN_AGGREGATOR_HOSTS,
+  normalizeSourceUrl,
+  type SourceKind,
+  type SourceLink,
+} from "./settings";
 import { cleanDisplayText, decodeHtmlEntities } from "./text-clean";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 export const DEFAULT_FEED_MAX_AGE_DAYS = 14;
 
-export const KNOWN_AGGREGATOR_HOSTS: ReadonlySet<string> = new Set([
-  "news.ycombinator.com",
-  "lobste.rs",
-  "engineeringblogs.xyz",
-  "techmeme.com",
-  "reddit.com",
-  "old.reddit.com",
-  "slashdot.org",
-  "devurls.com",
-  "hckrnews.com",
-  "tldr.tech",
-  "daily.dev",
-  "echojs.com",
-  "brutalist.report",
-]);
+export { isKnownAggregatorHost, KNOWN_AGGREGATOR_HOSTS };
 
 const FEED_MIME_PRIORITY: Record<string, number> = {
   "application/rss+xml": 1,
@@ -80,11 +72,6 @@ export type PollSourceFeedsResult = {
   sourceUpdates: SourceFetchUpdate[];
   feedlessSources: SourceLink[];
 };
-
-export function isKnownAggregatorHost(host: string): boolean {
-  const normalized = bareHost(host);
-  return KNOWN_AGGREGATOR_HOSTS.has(normalized);
-}
 
 export function parseFeedDocument(
   content: string,

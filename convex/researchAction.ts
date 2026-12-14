@@ -18,7 +18,11 @@ export const runForUser = internalAction({
       return null;
     }
     try {
-      if (context.disabled || context.signals.length < MIN_SUPPORT) {
+      const hasEnoughSignals = context.signals.length >= MIN_SUPPORT;
+      if (
+        context.disabled ||
+        (!hasEnoughSignals && !context.canRunTopicRadar)
+      ) {
         await ctx.runMutation(internal.research.complete, {
           ...args,
           status: "skipped",
@@ -33,14 +37,18 @@ export const runForUser = internalAction({
       if (!exaKey) {
         throw new Error("EXA_API_KEY is missing.");
       }
-      const { inferSubject } = await import("../shared/research-infer");
-      const inferred = await inferSubject({
+      const { planBrief } = await import("../shared/research-infer");
+      const planned = await planBrief({
         apiKey: openaiKey,
+        now: args.to,
         signals: context.signals,
         recentSubjects: context.recentSubjects,
-        topics: context.topics,
+        recentRuns: context.recentRuns,
+        manualTopics: context.topics,
+        learnedTopics: context.learnedTopics,
+        mutedTopics: context.mutedTopics,
       });
-      if (!inferred) {
+      if (!planned) {
         await ctx.runMutation(internal.research.complete, {
           ...args,
           status: "skipped",
@@ -48,7 +56,7 @@ export const runForUser = internalAction({
         return null;
       }
       const matchingSignals = context.signals.filter((signal) =>
-        inferred.supportIds.includes(signal.articleId),
+        planned.supportIds.includes(signal.articleId),
       );
       const supportIds = matchingSignals.map((signal) => signal.articleId);
       const supportArticles = matchingSignals.map((signal) => ({
@@ -57,18 +65,27 @@ export const runForUser = internalAction({
         ...(signal.source ? { source: signal.source } : {}),
         ...(signal.excerpt ? { excerpt: signal.excerpt } : {}),
       }));
+      const combinedTopics = [
+        ...context.topics,
+        ...context.learnedTopics,
+      ];
       const { writeResearchArticle } = await import("../shared/research-search");
       const article = await writeResearchArticle({
         apiKey: exaKey,
-        subject: inferred.subject,
+        subject: planned.subject,
+        slot: planned.slot,
+        format: planned.format,
         supportArticles,
-        topics: context.topics,
+        topics: combinedTopics,
         recentSubjects: context.recentSubjects,
       });
       await ctx.runMutation(internal.research.complete, {
         ...args,
         status: "done",
-        subject: inferred.subject,
+        subject: planned.subject,
+        domain: planned.domain,
+        slot: planned.slot,
+        format: planned.format,
         supportIds,
         article,
       });

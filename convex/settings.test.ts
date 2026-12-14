@@ -59,6 +59,7 @@ describe("digest settings", () => {
       topics: [],
       enabled: false,
       briefsEnabled: false,
+      autoLearnEnabled: true,
       nextRunAt: null,
       sources: [],
     });
@@ -80,6 +81,7 @@ describe("digest settings", () => {
       topics: [],
       enabled: false,
       briefsEnabled: false,
+      autoLearnEnabled: true,
       nextRunAt: null,
       sources: [],
     });
@@ -106,6 +108,7 @@ describe("digest settings", () => {
       topics: [],
       enabled: false,
       briefsEnabled: false,
+      autoLearnEnabled: true,
       nextRunAt: null,
       sources: [],
     });
@@ -515,5 +518,85 @@ describe("digest settings", () => {
     expect(
       "feedUrl" in (await user.query(api.settings.get, {})).sources[0]!,
     ).toBe(false);
+  });
+
+  test("autoLearnEnabled persists independently and discoveryConfig merges active learned interests while respecting mutes", async () => {
+    const t = convexTest(schema, modules);
+    const user = asUser(t);
+    const userId = `${identity.issuer}|user_a`;
+    const now = Date.parse("2026-11-15T10:00:00Z");
+
+    await user.mutation(api.settings.save, {
+      topics: ["AI"],
+      enabled: true,
+      urls: ["https://lobste.rs/"],
+    });
+
+    await t.run(async (ctx) => {
+      await ctx.db.insert("learnedInterests", {
+        userId,
+        kind: "topic",
+        key: "compilers",
+        label: "Compilers",
+        status: "active",
+        score: 4.5,
+        evidenceCount: 4,
+        distinctDays: 3,
+        lastDayKey: "2026-11-15",
+        lastSeenAt: now,
+        lastUpdatedAt: now,
+        sampleArticleIds: [],
+      });
+      await ctx.db.insert("learnedInterests", {
+        userId,
+        kind: "topic",
+        key: "toilet seats",
+        label: "Toilet seats",
+        status: "muted",
+        score: 1,
+        evidenceCount: 1,
+        distinctDays: 1,
+        lastDayKey: "2026-11-15",
+        lastSeenAt: now,
+        lastUpdatedAt: now,
+        sampleArticleIds: [],
+      });
+      await ctx.db.insert("learnedInterests", {
+        userId,
+        kind: "source",
+        key: "simonwillison.net",
+        label: "simonwillison.net",
+        sourceUrl: "https://simonwillison.net/",
+        status: "active",
+        score: 4,
+        evidenceCount: 3,
+        distinctDays: 2,
+        lastDayKey: "2026-11-15",
+        lastSeenAt: now,
+        lastUpdatedAt: now,
+        sampleArticleIds: [],
+      });
+    });
+
+    const configOn = await user.query(api.settings.discoveryConfig, {});
+    expect(configOn.topics).toEqual(["AI", "Compilers"]);
+    expect(configOn.mutedTopics).toEqual(["Toilet seats"]);
+    expect(configOn.sources.map((s) => s.host)).toEqual([
+      "lobste.rs",
+      "simonwillison.net",
+    ]);
+
+    const disabled = await user.mutation(api.settings.save, {
+      topics: ["AI"],
+      enabled: true,
+      autoLearnEnabled: false,
+      urls: ["https://lobste.rs/"],
+    });
+    expect(disabled.autoLearnEnabled).toBe(false);
+
+    const configOff = await user.query(api.settings.discoveryConfig, {});
+    expect(configOff.topics).toEqual(["AI"]);
+    expect(configOff.mutedTopics).toEqual(["Toilet seats"]);
+    expect(configOff.sources.map((s) => s.host)).toEqual(["lobste.rs"]);
   });
 });

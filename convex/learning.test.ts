@@ -1,0 +1,211 @@
+/// <reference types="vite/client" />
+import { convexTest } from "convex-test";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { api, internal } from "./_generated/api";
+import schema from "./schema";
+
+const extractArticleInterestsMock = vi.fn();
+
+vi.mock("../shared/interest-learning", async () => {
+  const actual = await vi.importActual<
+    typeof import("../shared/interest-learning")
+  >("../shared/interest-learning");
+  return {
+    ...actual,
+    extractArticleInterests: (...args: unknown[]) =>
+      extractArticleInterestsMock(...args),
+  };
+});
+
+const modules = import.meta.glob("./**/*.ts");
+
+const DAY = 24 * 60 * 60 * 1000;
+const T0 = Date.parse("2026-11-01T10:00:00Z");
+const issuer = "https://clerk.example.com";
+const userId = `${issuer}|learner`;
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  vi.setSystemTime(T0);
+  extractArticleInterestsMock.mockReset();
+  vi.stubEnv("OPENAI_API_KEY", "openai-test-key");
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllEnvs();
+});
+
+function setup() {
+  const t = convexTest(schema, modules);
+  const user = t.withIdentity({
+    issuer,
+    subject: "learner",
+    tokenIdentifier: userId,
+  });
+  const other = t.withIdentity({
+    issuer,
+    subject: "other",
+    tokenIdentifier: `${issuer}|other`,
+  });
+  return { t, user, other };
+}
+
+test("saves and finished reads enqueue learning candidates, skip briefs, and promote durable topics and sources across days", async () => {
+  const { t, user } = setup();
+
+  // Day 1: save 2 articles from simonwillison.net + 1 ephemeral shopping article.
+  const a1 = await user.mutation(api.articles.save, {
+    url: "https://simonwillison.net/2026/sqlite-1",
+    title: "SQLite WAL tricks",
+    bodyHtml: "<p>SQLite</p>",
+    wordCount: 700,
+  });
+  const a2 = await user.mutation(api.articles.save, {
+    url: "https://simonwillison.net/2026/sqlite-2",
+    title: "SQLite indexing patterns",
+    bodyHtml: "<p>SQLite</p>",
+    wordCount: 700,
+  });
+  const a3 = await user.mutation(api.articles.save, {
+    url: "https://wirecutter.example.com/best-toilet-seat",
+    title: "Best soft-close toilet seats 2026",
+    bodyHtml: "<p>Reviews</p>",
+    wordCount: 700,
+  });
+
+  // Reading a brief must not enqueue a learning candidate.
+  const briefId = await t.run(async (ctx) =>
+    ctx.db.insert("articles", {
+      userId,
+      url: "urn:reader:brief:2026-11-01-1",
+      title: "A Brief",
+      bodyHtml: "<p>Brief</p>",
+      wordCount: 500,
+      origin: "brief",
+    }),
+  );
+  await user.mutation(api.engagement.record, {
+    articleId: briefId,
+    opened: true,
+    dwellMs: 60_000,
+    maxProgress: 100,
+  });
+
+  const queuedDay1 = await t.run(async (ctx) =>
+    ctx.db.query("learningCandidates").take(20),
+  );
+  expect(queuedDay1.map((c) => c.articleId).sort()).toEqual(
+    [a1, a2, a3].sort(),
+  );
+
+  // Run extraction on Day 1.
+  extractArticleInterestsMock.mockResolvedValueOnce([
+    { articleId: a1, intentType: "enduring_curiosity", topics: ["SQLite"] },
+    { articleId: a2, intentType: "enduring_curiosity", topics: ["SQLite"] },
+    { articleId: a3, intentType: "ephemeral_task", topics: [] },
+  ]);
+  await t.action(internal.learningAction.runForUser, { userId, now: T0 });
+
+  // After Day 1 only (distinctDays = 1), nothing is active yet.
+  expect(await user.query(api.learning.list, {})).toEqual({
+    topics: [],
+    sources: [],
+    muted: [],
+  });
+
+  // Day 3: finish a 3rd article from simonwillison.net -> promotes both topic and source!
+  const day3 = T0 + 2 * DAY;
+  vi.setSystemTime(day3);
+  const a4 = await t.run(async (ctx) =>
+    ctx.db.insert("articles", {
+      userId,
+      url: "https://simonwillison.net/2026/sqlite-3",
+      title: "SQLite FTS5 in practice",
+      bodyHtml: "<p>FTS5</p>",
+      wordCount: 900,
+      origin: "found",
+    }),
+  );
+  await user.mutation(api.engagement.record, {
+    articleId: a4,
+    opened: true,
+    dwellMs: 45_000,
+    maxProgress: 95,
+  });
+
+  extractArticleInterestsMock.mockResolvedValueOnce([
+    { articleId: a4, intentType: "enduring_curiosity", topics: ["SQLite"] },
+  ]);
+  await t.action(internal.learningAction.runForUser, { userId, now: day3 });
+
+  const learned = await user.query(api.learning.list, {});
+  expect(learned.topics.map((item) => item.label)).toEqual(["SQLite"]);
+  expect(learned.sources.map((item) => item.label)).toEqual([
+    "simonwillison.net",
+  ]);
+  // Ephemeral toilet seat source was ignored!
+  expect(
+    learned.sources.some((s) => s.key === "wirecutter.example.com"),
+  ).toBe(false);
+});
+
+test("pin promotes to manual preferences, mute blocks re-learning, unmute restores, and authz isolates users", async () => {
+  const { t, user, other } = setup();
+
+  const { topicId, sourceId } = await t.run(async (ctx) => {
+    const tid = await ctx.db.insert("learnedInterests", {
+      userId,
+      kind: "topic",
+      key: "compilers",
+      label: "Compilers",
+      status: "active",
+      score: 4,
+      evidenceCount: 3,
+      distinctDays: 2,
+      lastDayKey: "2026-11-01",
+      lastSeenAt: T0,
+      lastUpdatedAt: T0,
+      sampleArticleIds: [],
+    });
+    const sid = await ctx.db.insert("learnedInterests", {
+      userId,
+      kind: "source",
+      key: "jvns.ca",
+      label: "jvns.ca",
+      sourceUrl: "https://jvns.ca/",
+      status: "active",
+      score: 4,
+      evidenceCount: 3,
+      distinctDays: 2,
+      lastDayKey: "2026-11-01",
+      lastSeenAt: T0,
+      lastUpdatedAt: T0,
+      sampleArticleIds: [],
+    });
+    return { topicId: tid, sourceId: sid };
+  });
+
+  // Cross-user isolation checks.
+  await expect(other.mutation(api.learning.pin, { id: topicId })).rejects.toThrow(
+    "Learned interest not found.",
+  );
+  await expect(other.mutation(api.learning.mute, { id: topicId })).rejects.toThrow(
+    "Learned interest not found.",
+  );
+
+  // Pin topic -> moves to manual preferences.topics and removes learned row.
+  await user.mutation(api.learning.pin, { id: topicId });
+  const settingsAfterPin = await user.query(api.settings.get, {});
+  expect(settingsAfterPin.topics).toEqual(["Compilers"]);
+
+  // Mute source -> appears in muted list and stays muted even if new evidence arrives.
+  await user.mutation(api.learning.mute, { id: sourceId });
+  const afterMute = await user.query(api.learning.list, {});
+  expect(afterMute.sources).toEqual([]);
+  expect(afterMute.muted.map((m) => m.label)).toEqual(["jvns.ca"]);
+
+  // Unmute removes the mute entry cleanly.
+  await user.mutation(api.learning.unmute, { id: sourceId });
+  expect((await user.query(api.learning.list, {})).muted).toEqual([]);
+});

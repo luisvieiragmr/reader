@@ -1,13 +1,19 @@
 import type { Id } from "./_generated/dataModel";
 import type { MutationCtx } from "./_generated/server";
-import { MIN_SUPPORT, rankSignals } from "../shared/research-signals";
+import {
+  mergeDayKeys,
+  MIN_SUPPORT,
+  rankSignals,
+  utcDayKey,
+} from "../shared/research-signals";
 
 const HOUR_MS = 60 * 60 * 1000;
-const IDLE_SIGNAL_CHECK_LIMIT = 20;
+const IDLE_SIGNAL_CHECK_LIMIT = 40;
 
-export const RESEARCH_INTERVAL_MS = 24 * HOUR_MS;
+export const RESEARCH_INTERVAL_MS = 10 * HOUR_MS;
 export const RESEARCH_RETRY_MS = HOUR_MS;
-export const RESEARCH_LOOKBACK_MS = 7 * 24 * HOUR_MS;
+export const RESEARCH_LOOKBACK_MS = 14 * 24 * HOUR_MS;
+export const TOPIC_RADAR_INTERVAL_MS = 48 * HOUR_MS;
 export const MAX_RESEARCH_ATTEMPTS = 3;
 
 type SignalInput = {
@@ -50,6 +56,7 @@ export async function recordSignal(ctx: MutationCtx, input: SignalInput) {
         : activity.windowStart;
   }
 
+  const dayKey = utcDayKey(input.now);
   const existing = await ctx.db
     .query("signals")
     .withIndex("by_user_and_windowStart_and_article", (q) =>
@@ -66,6 +73,9 @@ export async function recordSignal(ctx: MutationCtx, input: SignalInput) {
       dwellMs: existing.dwellMs + input.dwellMs,
       maxProgress: Math.max(existing.maxProgress, input.maxProgress),
       updatedAt: input.now,
+      firstSeenAt: existing.firstSeenAt ?? existing.updatedAt,
+      dayKeys: mergeDayKeys(existing.dayKeys, dayKey),
+      // If a user revisits/re-saves an already-consumed article in the same window, keep consumedAt as-is.
     });
   } else {
     await ctx.db.insert("signals", {
@@ -77,6 +87,8 @@ export async function recordSignal(ctx: MutationCtx, input: SignalInput) {
       dwellMs: input.dwellMs,
       maxProgress: input.maxProgress,
       updatedAt: input.now,
+      firstSeenAt: input.now,
+      dayKeys: [dayKey],
     });
   }
 

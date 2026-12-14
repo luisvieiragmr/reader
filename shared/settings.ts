@@ -2,6 +2,26 @@ export const MAX_TOPICS = 30;
 export const MAX_TOPIC_LENGTH = 48;
 export const MAX_SOURCES = 20;
 
+export const KNOWN_AGGREGATOR_HOSTS: ReadonlySet<string> = new Set([
+  "news.ycombinator.com",
+  "lobste.rs",
+  "engineeringblogs.xyz",
+  "techmeme.com",
+  "reddit.com",
+  "old.reddit.com",
+  "slashdot.org",
+  "devurls.com",
+  "hckrnews.com",
+  "tldr.tech",
+  "daily.dev",
+  "echojs.com",
+  "brutalist.report",
+]);
+
+export function isKnownAggregatorHost(host: string): boolean {
+  return KNOWN_AGGREGATOR_HOSTS.has(host.trim().toLowerCase().replace(/^www\./, ""));
+}
+
 export type SourceKind = "feed" | "publication" | "aggregator";
 
 export type SourceLink = {
