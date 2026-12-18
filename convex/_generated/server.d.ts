@@ -35,6 +35,9 @@ type Env = {
   readonly MCP_RESOURCE_URL: string | undefined;
   readonly OPENAI_API_KEY: string | undefined;
   readonly SAFARI_EXTENSION_SECRET: string | undefined;
+  readonly X_CLIENT_ID: string | undefined;
+  readonly X_CLIENT_SECRET: string | undefined;
+  readonly X_TOKEN_ENCRYPTION_KEY: string | undefined;
 };
 
 /**

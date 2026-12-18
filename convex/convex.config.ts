@@ -8,6 +8,9 @@ const app = defineApp({
     MCP_RESOURCE_URL: v.optional(v.string()),
     OPENAI_API_KEY: v.optional(v.string()),
     SAFARI_EXTENSION_SECRET: v.optional(v.string()),
+    X_CLIENT_ID: v.optional(v.string()),
+    X_CLIENT_SECRET: v.optional(v.string()),
+    X_TOKEN_ENCRYPTION_KEY: v.optional(v.string()),
   },
 });
 

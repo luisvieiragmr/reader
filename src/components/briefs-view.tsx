@@ -7,7 +7,6 @@ import { VStack } from "@astryxdesign/core/Stack";
 import { Text } from "@astryxdesign/core/Text";
 import { BookOpen } from "lucide-react";
 import Link from "next/link";
-import { AppChrome } from "@/components/app-chrome";
 import { ArticleRow } from "@/components/article-row";
 import {
   PageFrame,
@@ -25,11 +24,10 @@ export function BriefsView({
   loadError?: string | null;
 }) {
   return (
-    <AppChrome>
-      <PageFrame label="Research briefs" className="gap-6 sm:gap-8">
-        <Heading level={1} className="sr-only text-3xl">
-          Research briefs
-        </Heading>
+    <PageFrame label="Research briefs" className="gap-6 sm:gap-8">
+      <Heading level={1} className="sr-only text-3xl">
+        Research briefs
+      </Heading>
         {loadError ? (
           <VStack paddingBlock={6}>
             <Text as="p" className="text-destructive" role="alert">
@@ -91,7 +89,6 @@ export function BriefsView({
             </VStack>
           </VStack>
         )}
-      </PageFrame>
-    </AppChrome>
+    </PageFrame>
   );
 }

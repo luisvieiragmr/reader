@@ -31,7 +31,7 @@ type SaveFields = {
   wordCount: number;
 };
 
-type Origin = "saved" | "found" | "brief";
+type Origin = "saved" | "found" | "brief" | "bookmark";
 
 export async function upsertArticle(
   ctx: MutationCtx,
@@ -69,7 +69,7 @@ export async function upsertArticle(
   });
 }
 
-/** A manual save always wins. A find never pulls a saved or brief article back. */
+/** A manual save always wins. A find never pulls a saved, bookmark, or brief article back. */
 function mergeOrigin(existing: Origin | undefined, incoming: Origin): Origin {
   if (incoming === "saved" || existing === undefined || existing === "saved") {
     return "saved";
@@ -77,11 +77,10 @@ function mergeOrigin(existing: Origin | undefined, incoming: Origin): Origin {
   if (incoming === "brief" || existing === "brief") {
     return "brief";
   }
+  if (incoming === "bookmark" || existing === "bookmark") {
+    return "bookmark";
+  }
   return "found";
-}
-
-function isSaved(origin: Origin | undefined) {
-  return origin === undefined || origin === "saved";
 }
 
 function toSummary(row: {
@@ -117,12 +116,42 @@ export const list = query({
   returns: v.array(articleSummary),
   handler: async (ctx) => {
     const userId = await requireUserId(ctx);
+    const [savedRows, legacyRows] = await Promise.all([
+      ctx.db
+        .query("articles")
+        .withIndex("by_user_and_origin", (q) =>
+          q.eq("userId", userId).eq("origin", "saved"),
+        )
+        .order("desc")
+        .take(100),
+      ctx.db
+        .query("articles")
+        .withIndex("by_user_and_origin", (q) =>
+          q.eq("userId", userId).eq("origin", undefined),
+        )
+        .order("desc")
+        .take(100),
+    ]);
+    return [...savedRows, ...legacyRows]
+      .sort((a, b) => b._creationTime - a._creationTime)
+      .slice(0, 100)
+      .map(toSummary);
+  },
+});
+
+export const listBookmarks = query({
+  args: {},
+  returns: v.array(articleSummary),
+  handler: async (ctx) => {
+    const userId = await requireUserId(ctx);
     const rows = await ctx.db
       .query("articles")
-      .withIndex("by_user", (q) => q.eq("userId", userId))
+      .withIndex("by_user_and_origin", (q) =>
+        q.eq("userId", userId).eq("origin", "bookmark"),
+      )
       .order("desc")
       .take(100);
-    return rows.filter((row) => isSaved(row.origin)).map(toSummary);
+    return rows.map(toSummary);
   },
 });
 
@@ -157,9 +186,10 @@ export async function saveArticleForUser(
   ctx: MutationCtx,
   userId: string,
   article: SaveFields,
+  origin: "saved" | "bookmark" = "saved",
 ) {
   const now = Date.now();
-  const id = await upsertArticle(ctx, userId, article, "saved");
+  const id = await upsertArticle(ctx, userId, article, origin);
   await recordSignal(ctx, {
     userId,
     articleId: id,

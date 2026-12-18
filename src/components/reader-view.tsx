@@ -18,8 +18,10 @@ import Link from "next/link";
 import { setBriefFeedbackAction } from "@/app/actions";
 import { ArticleMarkdown } from "@/components/article-markdown";
 import {
-  AppChrome,
   ReaderBackButton,
+  useAppChromeOverride,
+  useAppChromeProgress,
+  type AppChromeOverride,
   type ReaderMobileAction,
 } from "@/components/app-chrome";
 import {
@@ -32,37 +34,10 @@ import {
 } from "@/components/chrome/reader-side-panel";
 import type { ArticleDetail, BriefProvenance } from "@/lib/reader-api";
 import { briefFormatLabel, briefSlotLabel } from "../../shared/research-subject";
-import {
-  cleanDisplayText,
-  formatReadTime,
-  formatShortDateUtc,
-  hostOf,
-} from "../../shared/text-clean";
+import { cleanDisplayText, hostOf } from "../../shared/text-clean";
 
 const PROGRESS_MARKS = [25, 50, 80] as const;
 const FLUSH_INTERVAL_MS = 15_000;
-
-function formatMetaParts(article: ArticleDetail): string[] {
-  const parts: string[] = [];
-  const seen = new Set<string>();
-  for (const raw of [article.source, article.author]) {
-    const cleaned = raw ? cleanDisplayText(raw) : "";
-    const key = cleaned.toLowerCase();
-    if (cleaned && !seen.has(key)) {
-      seen.add(key);
-      parts.push(cleaned);
-    }
-  }
-  const date = formatShortDateUtc(article.publishedAt);
-  if (date) {
-    parts.push(date);
-  }
-  const readTime = formatReadTime(article.wordCount);
-  if (readTime) {
-    parts.push(readTime);
-  }
-  return parts;
-}
 
 type ReadingSignal = {
   articleId: string;
@@ -367,37 +342,26 @@ function ReaderArticle({
 }) {
   const bodyRef = useRef<HTMLElement>(null);
   useReadingObserver(article._id, bodyRef, onProgress);
-  const metaParts = formatMetaParts(article);
   const showOriginal = !article.url.startsWith("urn:reader:");
+  const originalLabel = hostOf(article.url) ?? article.url;
 
   return (
-    <div className="article-measure w-full px-4 pb-28 pt-6 sm:px-6 md:pb-32 md:pt-8">
+    <div className="article-measure w-full px-5 pb-28 pt-5 sm:px-6 md:pb-32 md:pt-7">
       <h1 className="article-title">{cleanDisplayText(article.title)}</h1>
-      {(metaParts.length > 0 || showOriginal) && (
-        <p className="article-meta mt-3 flex flex-wrap items-center gap-x-2 gap-y-1">
-          {metaParts.map((part, index) => (
-            <span key={`${part}-${index}`} className="inline-flex items-center gap-2">
-              {index > 0 ? <span aria-hidden="true">·</span> : null}
-              <span>{part}</span>
-            </span>
-          ))}
-          {showOriginal ? (
-            <span className="inline-flex items-center gap-2">
-              {metaParts.length > 0 ? <span aria-hidden="true">·</span> : null}
-              <a
-                href={article.url}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="queue-focus inline-flex items-center gap-0.5 rounded-sm underline decoration-current/30 underline-offset-[0.2em] transition-colors hover:text-primary hover:decoration-current/70"
-              >
-                <span>Original</span>
-                <ArrowUpRight className="size-3.5 shrink-0" aria-hidden="true" />
-                <span className="sr-only"> (opens in a new tab)</span>
-              </a>
-            </span>
-          ) : null}
+      {showOriginal ? (
+        <p className="article-meta mt-3">
+          <a
+            href={article.url}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="queue-focus inline-flex items-center gap-1 rounded-sm transition-colors hover:text-primary"
+          >
+            <span>{originalLabel}</span>
+            <ArrowUpRight className="size-3.5 shrink-0" aria-hidden="true" />
+            <span className="sr-only"> (opens in a new tab)</span>
+          </a>
         </p>
-      )}
+      ) : null}
 
       <article ref={bodyRef} className="article-body mt-7">
         <ArticleMarkdown body={article.bodyHtml} />
@@ -620,11 +584,11 @@ export function ReaderView({
     [bookmarked, openPanel],
   );
 
-  return (
-    <AppChrome
-      progress={article ? progress : undefined}
-      leftExtras={<ReaderBackButton />}
-      rightExtras={
+  const chromeOverride = useMemo<AppChromeOverride>(
+    () => ({
+      minimalHeader: true,
+      leftExtras: <ReaderBackButton />,
+      rightExtras: (
         <ChromePill>
           <ChromeIconButton
             aria-label="Bookmark article"
@@ -663,38 +627,44 @@ export function ReaderView({
             <PanelRight className="size-3.5" strokeWidth={1.8} />
           </ChromeIconButton>
         </ChromePill>
-      }
-      mobileActions={mobileActions}
-    >
-      <div className="article-shell relative flex flex-1 flex-col">
-        {loadError ? (
-          <div className="article-measure w-full px-4 pb-28 pt-16 text-center sm:px-6 md:pb-32">
-            <h1 className="article-title mb-3">Could not open this article</h1>
-            <p className="article-meta" role="alert">
-              {loadError}
-            </p>
-          </div>
-        ) : article ? (
-          <ReaderArticle
-            article={article}
-            provenance={provenance}
-            onProgress={onProgress}
-          />
-        ) : (
-          <div className="article-measure w-full px-4 pb-28 pt-16 text-center sm:px-6 md:pb-32">
-            <h1 className="article-title mb-3">Article not found</h1>
-            <p className="article-meta">It may have been removed from your queue.</p>
-          </div>
-        )}
+      ),
+      mobileActions,
+    }),
+    [bookmarked, mobileActions, openPanel, panelOpen, panelTab],
+  );
 
-        <ReaderSidePanel
-          isOpen={panelOpen}
-          onClose={() => setPanelOpen(false)}
-          tabs={panelTabs}
-          activeTab={panelTab}
-          onTabChange={setPanelTab}
+  useAppChromeOverride(chromeOverride);
+  useAppChromeProgress(article ? progress : undefined);
+
+  return (
+    <div className="article-shell relative flex flex-1 flex-col">
+      {loadError ? (
+        <div className="article-measure w-full px-4 pb-28 pt-16 text-center sm:px-6 md:pb-32">
+          <h1 className="article-title mb-3">Could not open this article</h1>
+          <p className="article-meta" role="alert">
+            {loadError}
+          </p>
+        </div>
+      ) : article ? (
+        <ReaderArticle
+          article={article}
+          provenance={provenance}
+          onProgress={onProgress}
         />
-      </div>
-    </AppChrome>
+      ) : (
+        <div className="article-measure w-full px-4 pb-28 pt-16 text-center sm:px-6 md:pb-32">
+          <h1 className="article-title mb-3">Article not found</h1>
+          <p className="article-meta">It may have been removed from your queue.</p>
+        </div>
+      )}
+
+      <ReaderSidePanel
+        isOpen={panelOpen}
+        onClose={() => setPanelOpen(false)}
+        tabs={panelTabs}
+        activeTab={panelTab}
+        onTabChange={setPanelTab}
+      />
+    </div>
   );
 }

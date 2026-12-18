@@ -1,4 +1,8 @@
+import { Suspense } from "react";
+import { AppChromeHidden } from "@/components/app-chrome";
+import { ConvexAuthMismatch } from "@/components/convex-auth-mismatch";
 import { LoginSurface } from "@/components/login-surface";
+import { ReaderSkeleton } from "@/components/page-skeletons";
 import { ReaderView } from "@/components/reader-view";
 import { readerErrorMessage } from "@/lib/convex-request";
 import type { ArticleDetail, BriefProvenance } from "@/lib/reader-api";
@@ -10,11 +14,20 @@ import {
 
 export const maxDuration = 60;
 
-export default async function ReadPage(props: PageProps<"/read/[id]">) {
-  const { id } = await props.params;
+async function ReadContent({
+  params,
+}: Pick<PageProps<"/read/[id]">, "params">) {
+  const { id } = await params;
   const viewer = await openViewer();
-  if (viewer.status !== "ready") {
-    return <LoginSurface />;
+  if (viewer.status === "signed-out") {
+    return (
+      <AppChromeHidden>
+        <LoginSurface />
+      </AppChromeHidden>
+    );
+  }
+  if (viewer.status === "missing-convex-token") {
+    return <ConvexAuthMismatch />;
   }
 
   let article: ArticleDetail | null = null;
@@ -38,5 +51,13 @@ export default async function ReadPage(props: PageProps<"/read/[id]">) {
       provenance={provenance}
       loadError={loadError}
     />
+  );
+}
+
+export default function ReadPage(props: PageProps<"/read/[id]">) {
+  return (
+    <Suspense fallback={<ReaderSkeleton />}>
+      <ReadContent params={props.params} />
+    </Suspense>
   );
 }

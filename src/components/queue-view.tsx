@@ -4,117 +4,184 @@ import { useState } from "react";
 import { Button } from "@astryxdesign/core/Button";
 import { EmptyState } from "@astryxdesign/core/EmptyState";
 import { Heading } from "@astryxdesign/core/Heading";
-import { VStack } from "@astryxdesign/core/Stack";
+import {
+  SegmentedControl,
+  SegmentedControlItem,
+} from "@astryxdesign/core/SegmentedControl";
+import { HStack, VStack } from "@astryxdesign/core/Stack";
 import { Text } from "@astryxdesign/core/Text";
-import { Bookmark } from "lucide-react";
+import { Bookmark, BookOpen } from "lucide-react";
 import Link from "next/link";
 import { AddUrlForm } from "@/components/add-url-form";
-import { AppChrome } from "@/components/app-chrome";
-import {
-  PageFrame,
-  SectionHeader,
-} from "@/components/chrome/primitives";
+import { ArticleRow } from "@/components/article-row";
+import { PageFrame } from "@/components/chrome/primitives";
 import { SavedArticleRow } from "@/components/saved-article-row";
-import type { ArticleSummary } from "@/lib/reader-api";
+import type { ArticleSummary, BriefSummary } from "@/lib/reader-api";
+import { briefFormatLabel } from "../../shared/research-subject";
+import { hostOf } from "../../shared/text-clean";
+
+type SavedTab = "saved" | "briefs" | "bookmarks";
 
 export function QueueView({
   articles,
+  briefs = [],
+  bookmarks = [],
+  xConnected = false,
   loadError = null,
 }: {
   articles: ArticleSummary[];
+  briefs?: BriefSummary[];
+  bookmarks?: ArticleSummary[];
+  xConnected?: boolean;
   loadError?: string | null;
 }) {
+  const [tab, setTab] = useState<SavedTab>("saved");
   const [addingUrl, setAddingUrl] = useState(false);
-  const groups = groupArticles(articles);
 
   return (
-    <AppChrome>
-      <PageFrame label="Saved articles" className="gap-6 sm:gap-8">
-        <Heading level={1} className="sr-only text-3xl">
-          Saved
-        </Heading>
+    <PageFrame label="Saved articles" className="gap-5 sm:gap-6">
+      <Heading level={1} className="sr-only text-3xl">
+        Saved
+      </Heading>
+
+        <HStack hAlign="center" className="w-full">
+          <SegmentedControl
+            label="Library view"
+            size="sm"
+            value={tab}
+            onChange={(value) => setTab(value as SavedTab)}
+          >
+            <SegmentedControlItem value="saved" label="Saved" />
+            <SegmentedControlItem value="briefs" label="Briefs" />
+            <SegmentedControlItem value="bookmarks" label="Bookmarks" />
+          </SegmentedControl>
+        </HStack>
+
         {loadError ? (
           <VStack paddingBlock={6}>
             <Text as="p" className="text-destructive" role="alert">
               {loadError}
             </Text>
           </VStack>
-        ) : articles.length === 0 ? (
+        ) : tab === "saved" ? (
+          articles.length === 0 ? (
+            <VStack gap={6} paddingBlock={8} hAlign="center" className="w-full">
+              <EmptyState
+                headingLevel={2}
+                icon={<Bookmark className="size-6" strokeWidth={1.75} />}
+                title="Nothing saved yet"
+                description="Save an article URL to read it distraction-free, or browse fresh picks on Home."
+                actions={
+                  <>
+                    <Button
+                      label={addingUrl ? "Hide URL form" : "Save a URL"}
+                      variant="primary"
+                      onClick={() => setAddingUrl((open) => !open)}
+                    />
+                    <Button
+                      as={Link}
+                      href="/"
+                      label="Browse Home"
+                      variant="secondary"
+                    />
+                  </>
+                }
+              />
+              {addingUrl ? (
+                <VStack className="w-full max-w-lg">
+                  <AddUrlForm onCancel={() => setAddingUrl(false)} />
+                </VStack>
+              ) : null}
+            </VStack>
+          ) : (
+            <VStack as="ul" gap={0.5} className="w-full">
+              {articles.map((article) => (
+                <SavedArticleRow key={article._id} article={article} />
+              ))}
+            </VStack>
+          )
+        ) : tab === "briefs" ? (
+          briefs.length === 0 ? (
+            <VStack gap={6} paddingBlock={8} hAlign="center" className="w-full">
+              <EmptyState
+                headingLevel={2}
+                icon={<BookOpen className="size-6" strokeWidth={1.75} />}
+                title="No research briefs yet"
+                description="As you read articles in Queue, research briefs synthesize themes from your reading history."
+                actions={
+                  <>
+                    <Button
+                      as={Link}
+                      href="/"
+                      label="Browse Home"
+                      variant="primary"
+                    />
+                    <Button
+                      as={Link}
+                      href="/settings"
+                      label="Brief settings"
+                      variant="secondary"
+                    />
+                  </>
+                }
+              />
+            </VStack>
+          ) : (
+            <VStack as="ul" gap={0.5} className="w-full">
+              {briefs.map((brief) => {
+                const baseSource = brief.source || "Brief";
+                const sourceLabel = brief.format
+                  ? `${baseSource} · ${briefFormatLabel(brief.format)}`
+                  : baseSource;
+                return (
+                  <ArticleRow
+                    key={brief._id}
+                    hideBookmark
+                    article={{
+                      title: brief.title,
+                      href: `/read/${brief._id}`,
+                      url: brief.url,
+                      saved: true,
+                      source: sourceLabel,
+                      host: hostOf(brief.url),
+                      imageUrl: brief.imageUrl,
+                      excerpt: brief.excerpt,
+                      publishedAt: brief.publishedAt ?? brief._creationTime,
+                      wordCount: brief.wordCount,
+                    }}
+                  />
+                );
+              })}
+            </VStack>
+          )
+        ) : bookmarks.length === 0 ? (
           <VStack gap={6} paddingBlock={8} hAlign="center" className="w-full">
             <EmptyState
               headingLevel={2}
               icon={<Bookmark className="size-6" strokeWidth={1.75} />}
-              title="Nothing saved yet"
-              description="Save an article URL to read it distraction-free, or browse fresh picks on Home."
+              title="No X bookmarks yet"
+              description={
+                xConnected
+                  ? "Your connected X account has no synced bookmarks yet. Sync now in Settings or bookmark posts on X."
+                  : "Connect your X account in Settings to automatically import bookmarked articles and posts."
+              }
               actions={
-                <>
-                  <Button
-                    label={addingUrl ? "Hide URL form" : "Save a URL"}
-                    variant="primary"
-                    onClick={() => setAddingUrl((open) => !open)}
-                  />
-                  <Button
-                    as={Link}
-                    href="/"
-                    label="Browse Home"
-                    variant="secondary"
-                  />
-                </>
+                <Button
+                  as={Link}
+                  href="/settings"
+                  label={xConnected ? "Manage X sync" : "Connect X in Settings"}
+                  variant="primary"
+                />
               }
             />
-            {addingUrl ? (
-              <VStack className="w-full max-w-lg">
-                <AddUrlForm onCancel={() => setAddingUrl(false)} />
-              </VStack>
-            ) : null}
           </VStack>
         ) : (
-          <VStack gap={6} className="w-full">
-            {groups.map((group) => (
-              <VStack
-                key={group.label}
-                as="section"
-                gap={2}
-                aria-labelledby={`saved-${group.label}`}
-              >
-                <SectionHeader
-                  id={`saved-${group.label}`}
-                  title={group.label}
-                />
-                <VStack as="ul" gap={0}>
-                  {group.items.map((article) => (
-                    <SavedArticleRow key={article._id} article={article} />
-                  ))}
-                </VStack>
-              </VStack>
+          <VStack as="ul" gap={0.5} className="w-full">
+            {bookmarks.map((bookmark) => (
+              <SavedArticleRow key={bookmark._id} article={bookmark} />
             ))}
           </VStack>
         )}
-      </PageFrame>
-    </AppChrome>
+    </PageFrame>
   );
-}
-
-function groupArticles(articles: ArticleSummary[]) {
-  const startOfToday = new Date();
-  startOfToday.setHours(0, 0, 0, 0);
-  const startOfYesterday = new Date(startOfToday);
-  startOfYesterday.setDate(startOfYesterday.getDate() - 1);
-  const today = startOfToday.getTime();
-  const yesterday = startOfYesterday.getTime();
-  const groups = [
-    { label: "Today", items: [] as ArticleSummary[] },
-    { label: "Yesterday", items: [] as ArticleSummary[] },
-    { label: "Older", items: [] as ArticleSummary[] },
-  ];
-  for (const article of articles) {
-    if (article._creationTime >= today) {
-      groups[0].items.push(article);
-    } else if (article._creationTime >= yesterday) {
-      groups[1].items.push(article);
-    } else {
-      groups[2].items.push(article);
-    }
-  }
-  return groups.filter((group) => group.items.length > 0);
 }

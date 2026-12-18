@@ -22,7 +22,7 @@ export function PageFrame({
       gap={6}
       aria-label={label}
       className={cn(
-        "mx-auto w-full max-w-3xl flex-1 px-4 pb-28 pt-3 sm:px-6 sm:pt-[14px]",
+        "mx-auto w-full max-w-[45rem] flex-1 px-5 pb-28 pt-4 sm:px-6 sm:pt-5",
         className,
       )}
     >

@@ -14,7 +14,6 @@ import { Spinner } from "@astryxdesign/core/Spinner";
 import { StackItem, VStack } from "@astryxdesign/core/Stack";
 import { Text } from "@astryxdesign/core/Text";
 import { DefaultChatTransport, type UIMessage } from "ai";
-import { AppChrome } from "@/components/app-chrome";
 import type { ReactNode } from "react";
 
 const transport = new DefaultChatTransport({ api: "/api/chat" });
@@ -56,9 +55,8 @@ export function ChatView({
   const statusMessage = loadError ?? error?.message;
 
   return (
-    <AppChrome>
-        <VStack className="min-h-0 flex-1 pb-28" minHeight={0}>
-        <StackItem className="flex h-full min-h-0 flex-col" size="fill">
+    <VStack className="min-h-0 flex-1 pb-28" minHeight={0}>
+      <StackItem className="flex h-full min-h-0 flex-col" size="fill">
           <ChatLayout
             className="min-h-0 flex-1"
             density="compact"
@@ -116,10 +114,9 @@ export function ChatView({
               )}
               {waiting ? <WaitingBubble /> : null}
             </ChatMessageList>
-          </ChatLayout>
-        </StackItem>
-      </VStack>
-    </AppChrome>
+        </ChatLayout>
+      </StackItem>
+    </VStack>
   );
 }
 

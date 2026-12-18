@@ -41,6 +41,18 @@ export type LearnedInterestsSnapshot = {
   muted: LearnedInterest[];
 };
 
+export type XConnectionStatus = {
+  connected: true;
+  xUserId: string;
+  xUsername: string;
+  xName?: string;
+  syncEnabled: boolean;
+  lastSyncedAt?: number;
+  lastSyncAdded?: number;
+  lastError?: string;
+  syncingSince?: number;
+};
+
 export type ArticleSummary = {
   _id: string;
   _creationTime: number;
@@ -64,7 +76,7 @@ export type BriefSummary = ArticleSummary & {
 export type ArticleDetail = ArticleSummary & {
   userId?: string;
   bodyHtml: string;
-  origin?: "saved" | "found" | "brief";
+  origin?: "saved" | "found" | "brief" | "bookmark";
 };
 
 export type FindSummary = {

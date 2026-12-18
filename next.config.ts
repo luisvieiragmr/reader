@@ -4,6 +4,9 @@ const nextConfig: NextConfig = {
   cacheComponents: true,
   partialPrefetching: true,
   devIndicators: false,
+  experimental: {
+    agentUpgrade: "security",
+  },
   images: {
     qualities: [75, 90],
     // Article photos come from whatever sites the reader follows.

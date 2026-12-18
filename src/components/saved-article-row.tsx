@@ -25,11 +25,12 @@ export function SavedArticleRow({
   pending?: boolean;
 }) {
   const host = hostOf(article.url);
-  const source = article.author || article.source || host || "Saved article";
+  const source = host || article.source || article.author || "Saved";
 
   return (
     <ArticleRow
       pending={pending}
+      hideBookmark
       article={{
         title: article.title,
         href: `/read/${article._id}`,

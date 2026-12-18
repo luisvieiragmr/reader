@@ -15,6 +15,7 @@ import type {
   FindSummary,
   LearnedInterestsSnapshot,
   Preferences,
+  XConnectionStatus,
 } from "@/lib/reader-api";
 import type { SourceFetchUpdate } from "../../shared/feed-discovery";
 import { searchFindsDetailed } from "../../shared/search-finds";
@@ -235,6 +236,12 @@ export async function readArticles(
   return await convex.query(api.articles.list, {});
 }
 
+export async function readBookmarks(
+  convex: ConvexHttpClient,
+): Promise<ArticleSummary[]> {
+  return await convex.query(api.articles.listBookmarks, {});
+}
+
 export async function readLatestBrief(
   convex: ConvexHttpClient,
 ): Promise<ArticleSummary | null> {
@@ -281,6 +288,31 @@ export async function readLearnedInterests(
   convex: ConvexHttpClient,
 ): Promise<LearnedInterestsSnapshot> {
   return await convex.query(api.learning.list, {});
+}
+
+export async function readXConnectionStatus(
+  convex: ConvexHttpClient,
+): Promise<XConnectionStatus | null> {
+  return await convex.query(api.xBookmarks.status, {});
+}
+
+export async function setXSyncEnabled(
+  convex: ConvexHttpClient,
+  enabled: boolean,
+): Promise<void> {
+  await convex.mutation(api.xBookmarks.setSyncEnabled, { enabled });
+}
+
+export async function syncXBookmarks(
+  convex: ConvexHttpClient,
+): Promise<{ added: number; scanned: number; alreadySyncing: boolean }> {
+  return await convex.action(api.xBookmarksAction.syncNow, {});
+}
+
+export async function disconnectXAccount(
+  convex: ConvexHttpClient,
+): Promise<void> {
+  await convex.action(api.xBookmarksAction.disconnect, {});
 }
 
 export async function pinLearnedInterest(

@@ -6,6 +6,7 @@ import type { Preferences } from "@/lib/reader-api";
 import {
   collectSearch,
   createPreferences,
+  disconnectXAccount,
   dismissFind,
   muteLearnedInterest,
   openViewer,
@@ -15,6 +16,8 @@ import {
   saveFind,
   saveSubmittedArticle,
   setBriefFeedback,
+  setXSyncEnabled,
+  syncXBookmarks,
   unmuteLearnedInterest,
   updatePreferences,
 } from "@/lib/reader-server";
@@ -185,5 +188,61 @@ export async function collectArticlesNow(): Promise<
     return { added: result.added };
   } catch (error) {
     return { error: readerErrorMessage(error, "Could not collect articles.") };
+  }
+}
+
+export async function syncXBookmarksAction(): Promise<
+  { added: number; scanned: number; alreadySyncing: boolean } | { error: string }
+> {
+  const viewer = await openViewer();
+  if (viewer.status !== "ready") {
+    return { error: "Not authenticated" };
+  }
+  try {
+    const result = await syncXBookmarks(viewer.convex);
+    revalidatePath("/");
+    revalidatePath("/saved");
+    revalidatePath("/settings");
+    return result;
+  } catch (error) {
+    return {
+      error: readerErrorMessage(error, "Could not sync X bookmarks."),
+    };
+  }
+}
+
+export async function setXSyncEnabledAction(
+  enabled: boolean,
+): Promise<{ ok: true } | { error: string }> {
+  const viewer = await openViewer();
+  if (viewer.status !== "ready") {
+    return { error: "Not authenticated" };
+  }
+  try {
+    await setXSyncEnabled(viewer.convex, enabled);
+    revalidatePath("/settings");
+    return { ok: true };
+  } catch (error) {
+    return {
+      error: readerErrorMessage(error, "Could not update X bookmark sync."),
+    };
+  }
+}
+
+export async function disconnectXAction(): Promise<
+  { ok: true } | { error: string }
+> {
+  const viewer = await openViewer();
+  if (viewer.status !== "ready") {
+    return { error: "Not authenticated" };
+  }
+  try {
+    await disconnectXAccount(viewer.convex);
+    revalidatePath("/settings");
+    return { ok: true };
+  } catch (error) {
+    return {
+      error: readerErrorMessage(error, "Could not disconnect X account."),
+    };
   }
 }

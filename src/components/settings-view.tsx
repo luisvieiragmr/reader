@@ -4,6 +4,10 @@ import { useState, type FormEvent, type KeyboardEvent } from "react";
 import { Button } from "@astryxdesign/core/Button";
 import { Link } from "@astryxdesign/core/Link";
 import { Heading } from "@astryxdesign/core/Heading";
+import {
+  SegmentedControl,
+  SegmentedControlItem,
+} from "@astryxdesign/core/SegmentedControl";
 import { HStack, StackItem, VStack } from "@astryxdesign/core/Stack";
 import { StatusDot } from "@astryxdesign/core/StatusDot";
 import { Switch } from "@astryxdesign/core/Switch";
@@ -12,17 +16,21 @@ import { TextInput } from "@astryxdesign/core/TextInput";
 import { Token } from "@astryxdesign/core/Token";
 import { useRouter } from "next/navigation";
 import {
+  disconnectXAction,
   muteLearnedInterestAction,
   pinLearnedInterestAction,
   savePreferencesAction,
+  setXSyncEnabledAction,
+  syncXBookmarksAction,
   unmuteLearnedInterestAction,
 } from "@/app/actions";
-import { AppChrome } from "@/components/app-chrome";
 import { PageFrame } from "@/components/chrome/primitives";
+import { useAppearance, type QueueThemeMode } from "@/lib/appearance";
 import type {
   LearnedInterest,
   LearnedInterestsSnapshot,
   Preferences,
+  XConnectionStatus,
 } from "@/lib/reader-api";
 import {
   MAX_SOURCES,
@@ -355,7 +363,7 @@ function SettingsForm({
   }
 
   return (
-    <form onSubmit={onSubmit} className="w-full max-w-2xl">
+    <form onSubmit={onSubmit} className="w-full">
       <VStack gap={8} className="md:gap-10">
         <VStack as="section" gap={3} aria-labelledby="sources-heading">
           <VStack gap={1}>
@@ -768,39 +776,401 @@ function SettingsForm({
   );
 }
 
+function ThemePreferenceSection() {
+  const { theme, setTheme } = useAppearance();
+  return (
+    <VStack as="section" gap={3} aria-labelledby="theme-heading">
+      <Heading
+        level={2}
+        id="theme-heading"
+        className="text-2xl font-semibold tracking-tight"
+      >
+        Theme
+      </Heading>
+      <SegmentedControl
+        label="Theme"
+        size="sm"
+        layout="fill"
+        value={theme}
+        onChange={(value) => setTheme(value as QueueThemeMode)}
+      >
+        <SegmentedControlItem value="paper" label="Paper" />
+        <SegmentedControlItem value="light" label="Light" />
+        <SegmentedControlItem value="dark" label="Obsidian" />
+      </SegmentedControl>
+    </VStack>
+  );
+}
+
+export type XBookmarksNotice = {
+  tone: "info" | "error";
+  message: string;
+};
+
+function XBookmarksSection({
+  enabled,
+  initialConnection,
+  initialNotice,
+}: {
+  enabled: boolean;
+  initialConnection: XConnectionStatus | null;
+  initialNotice: XBookmarksNotice | null;
+}) {
+  const router = useRouter();
+  const [override, setOverride] = useState<{
+    base: XConnectionStatus | null;
+    value: XConnectionStatus | null;
+  } | null>(null);
+  const connection =
+    override && override.base === initialConnection
+      ? override.value
+      : initialConnection;
+  const setConnection = (
+    updater:
+      | XConnectionStatus
+      | null
+      | ((prev: XConnectionStatus | null) => XConnectionStatus | null),
+  ) => {
+    setOverride((prev) => {
+      const current =
+        prev && prev.base === initialConnection ? prev.value : initialConnection;
+      const next = typeof updater === "function" ? updater(current) : updater;
+      return { base: initialConnection, value: next };
+    });
+  };
+  const [notice, setNotice] = useState<XBookmarksNotice | null>(initialNotice);
+  const [syncing, setSyncing] = useState(false);
+  const [toggling, setToggling] = useState(false);
+  const [disconnecting, setDisconnecting] = useState(false);
+
+  async function onSyncNow() {
+    setNotice(null);
+    setSyncing(true);
+    try {
+      const result = await syncXBookmarksAction();
+      if ("error" in result) {
+        setNotice({ tone: "error", message: result.error });
+        router.refresh();
+        return;
+      }
+      if (result.alreadySyncing) {
+        setNotice({
+          tone: "info",
+          message: "A bookmark sync is already in progress.",
+        });
+        return;
+      }
+      setConnection((prev) =>
+        prev
+          ? {
+              ...prev,
+              lastSyncedAt: Date.now(),
+              lastSyncAdded: result.added,
+              lastError: undefined,
+              syncingSince: undefined,
+            }
+          : prev,
+      );
+      setNotice({
+        tone: "info",
+        message:
+          result.added > 0
+            ? `Saved ${result.added} new ${result.added === 1 ? "item" : "items"} from X bookmarks.`
+            : "X bookmarks are already up to date.",
+      });
+      router.refresh();
+    } catch (caught) {
+      setNotice({
+        tone: "error",
+        message:
+          caught instanceof Error
+            ? caught.message
+            : "Could not sync X bookmarks.",
+      });
+    } finally {
+      setSyncing(false);
+    }
+  }
+
+  async function onToggleAutoSync(checked: boolean) {
+    setNotice(null);
+    setToggling(true);
+    try {
+      const result = await setXSyncEnabledAction(checked);
+      if ("error" in result) {
+        setNotice({ tone: "error", message: result.error });
+        return;
+      }
+      setConnection((prev) =>
+        prev
+          ? {
+              ...prev,
+              syncEnabled: checked,
+              ...(checked ? { lastError: undefined } : {}),
+            }
+          : prev,
+      );
+      router.refresh();
+    } catch (caught) {
+      setNotice({
+        tone: "error",
+        message:
+          caught instanceof Error
+            ? caught.message
+            : "Could not update X bookmark sync.",
+      });
+    } finally {
+      setToggling(false);
+    }
+  }
+
+  async function onDisconnect() {
+    setNotice(null);
+    setDisconnecting(true);
+    try {
+      const result = await disconnectXAction();
+      if ("error" in result) {
+        setNotice({ tone: "error", message: result.error });
+        return;
+      }
+      setConnection(null);
+      setNotice({ tone: "info", message: "Disconnected X account." });
+      router.refresh();
+    } catch (caught) {
+      setNotice({
+        tone: "error",
+        message:
+          caught instanceof Error
+            ? caught.message
+            : "Could not disconnect X account.",
+      });
+    } finally {
+      setDisconnecting(false);
+    }
+  }
+
+  const lastSyncedLabel = connection?.lastSyncedAt
+    ? formatShortDateUtc(connection.lastSyncedAt)
+    : null;
+
+  return (
+    <VStack as="section" gap={3} aria-labelledby="x-bookmarks-heading">
+      <VStack gap={1}>
+        <Heading
+          level={2}
+          id="x-bookmarks-heading"
+          className="text-2xl font-semibold tracking-tight"
+        >
+          X bookmarks
+        </Heading>
+        <Text as="p" color="secondary" className="text-sm md:text-base">
+          Import bookmarked articles and long-form posts from your X account into Saved.
+        </Text>
+      </VStack>
+
+      {connection ? (
+        <VStack gap={0} className="rounded-xl border border-border">
+          <HStack
+            gap={3}
+            hAlign="between"
+            vAlign="center"
+            wrap="wrap"
+            padding={4}
+            className="border-b border-border"
+          >
+            <VStack gap={1} className="min-w-0 flex-1">
+              <HStack gap={2} vAlign="center" wrap="wrap">
+                <StatusDot
+                  variant={connection.lastError ? "warning" : "success"}
+                  label={
+                    connection.lastError
+                      ? "X sync issue"
+                      : "X account connected"
+                  }
+                />
+                <Text weight="medium" maxLines={1} hasTruncateTooltip={false}>
+                  @{connection.xUsername}
+                </Text>
+                {connection.xName ? (
+                  <Text
+                    type="supporting"
+                    maxLines={1}
+                    hasTruncateTooltip={false}
+                  >
+                    {connection.xName}
+                  </Text>
+                ) : null}
+              </HStack>
+              {connection.lastError ? (
+                <Text type="supporting">{connection.lastError}</Text>
+              ) : lastSyncedLabel ? (
+                <Text type="supporting">
+                  Last synced {lastSyncedLabel}
+                  {connection.lastSyncAdded !== undefined
+                    ? ` · ${connection.lastSyncAdded} ${connection.lastSyncAdded === 1 ? "item" : "items"} added`
+                    : ""}
+                </Text>
+              ) : (
+                <Text type="supporting">
+                  {connection.syncingSince
+                    ? "Initial bookmark sync in progress…"
+                    : "Ready to sync recent bookmarks (up to 800 exposed by X)."}
+                </Text>
+              )}
+            </VStack>
+            <HStack gap={2} vAlign="center">
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                label={syncing ? "Syncing…" : "Sync now"}
+                isLoading={syncing}
+                isDisabled={syncing || disconnecting}
+                onClick={onSyncNow}
+              />
+              {connection.lastError && enabled ? (
+                <Button
+                  href="/api/x/connect"
+                  variant="secondary"
+                  size="sm"
+                  label="Reconnect"
+                />
+              ) : null}
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                label={disconnecting ? "Disconnecting…" : "Disconnect"}
+                isLoading={disconnecting}
+                isDisabled={syncing || disconnecting}
+                onClick={onDisconnect}
+              />
+            </HStack>
+          </HStack>
+          <VStack padding={4}>
+            <Switch
+              label="Automatic sync (every 4 hours)"
+              description={
+                connection.syncEnabled
+                  ? "On — checks for new X bookmarks every 4 hours (probing 1 item first to minimize API cost)"
+                  : "Off — sync only when you click Sync now"
+              }
+              value={connection.syncEnabled}
+              isDisabled={toggling || disconnecting}
+              labelPosition="start"
+              labelSpacing="spread"
+              width="100%"
+              onChange={onToggleAutoSync}
+            />
+          </VStack>
+        </VStack>
+      ) : (
+        <HStack
+          gap={3}
+          hAlign="between"
+          vAlign="center"
+          wrap="wrap"
+          padding={4}
+          className="rounded-xl border border-border"
+        >
+          <VStack gap={1} className="min-w-0 flex-1">
+            <HStack gap={2} vAlign="center">
+              <StatusDot
+                variant="neutral"
+                label={enabled ? "Not connected" : "Not configured"}
+              />
+              <Text weight="medium">
+                {enabled ? "Not connected" : "Setup required"}
+              </Text>
+            </HStack>
+            <Text type="supporting">
+              {enabled
+                ? "Connect with X OAuth 2.0 (read-only bookmarks access). Linked articles are extracted automatically and standalone posts are saved as-is."
+                : "Set X_CLIENT_ID and X_TOKEN_ENCRYPTION_KEY in Next.js and Convex, and register /api/x/callback in the X Developer Console."}
+            </Text>
+          </VStack>
+          <StackItem size="static">
+            {enabled ? (
+              <Button
+                href="/api/x/connect"
+                variant="secondary"
+                label="Connect X"
+              />
+            ) : (
+              <Button
+                type="button"
+                variant="secondary"
+                label="Connect X"
+                isDisabled
+              />
+            )}
+          </StackItem>
+        </HStack>
+      )}
+
+      {notice ? (
+        <Text
+          as="p"
+          className={
+            notice.tone === "error"
+              ? "text-sm text-destructive"
+              : "text-sm text-muted-foreground"
+          }
+          role={notice.tone === "error" ? "alert" : "status"}
+        >
+          {notice.message}
+        </Text>
+      ) : null}
+    </VStack>
+  );
+}
+
 export function SettingsView({
   settings,
   learned = null,
   loadError = null,
   safariEnabled = false,
+  xEnabled = false,
+  xConnection = null,
+  xNotice = null,
 }: {
   settings: Preferences | null;
   learned?: LearnedInterestsSnapshot | null;
   loadError?: string | null;
   safariEnabled?: boolean;
+  xEnabled?: boolean;
+  xConnection?: XConnectionStatus | null;
+  xNotice?: XBookmarksNotice | null;
 }) {
   return (
-    <AppChrome>
-      <PageFrame label="Digest settings">
-        <Heading level={1} className="sr-only text-3xl">
-          Settings
-        </Heading>
-        {settings ? (
-          <SettingsForm
-            initial={draftFromServer(settings)}
-            initialLearned={learned}
-          />
-        ) : (
-          <Text as="p" className="text-sm text-destructive" role="alert">
-            {loadError ?? "Could not load settings."}
-          </Text>
-        )}
-        {safariEnabled && (
-          <VStack paddingBlockStart={6}>
-            <Link href="/extension/connect">Manage Safari connections</Link>
-          </VStack>
-        )}
-      </PageFrame>
-    </AppChrome>
+    <PageFrame label="Digest settings">
+      <Heading
+        level={1}
+        className="text-[26px] font-bold tracking-[-0.03em] text-foreground"
+      >
+        Settings
+      </Heading>
+      <ThemePreferenceSection />
+      <XBookmarksSection
+        enabled={xEnabled}
+        initialConnection={xConnection}
+        initialNotice={xNotice}
+      />
+      {settings ? (
+        <SettingsForm
+          initial={draftFromServer(settings)}
+          initialLearned={learned}
+        />
+      ) : (
+        <Text as="p" className="text-sm text-destructive" role="alert">
+          {loadError ?? "Could not load settings."}
+        </Text>
+      )}
+      {safariEnabled && (
+        <VStack paddingBlockStart={6}>
+          <Link href="/extension/connect">Manage Safari connections</Link>
+        </VStack>
+      )}
+    </PageFrame>
   );
 }

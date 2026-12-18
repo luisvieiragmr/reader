@@ -7,17 +7,9 @@ import { HStack, VStack } from "@astryxdesign/core/Stack";
 import { Text } from "@astryxdesign/core/Text";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import {
-  collectArticlesNow,
-  dismissFindAction,
-  setBriefFeedbackAction,
-} from "@/app/actions";
-import { AppChrome } from "@/components/app-chrome";
-import { ArticleRow } from "@/components/article-row";
-import {
-  PageFrame,
-  SectionHeader,
-} from "@/components/chrome/primitives";
+import { collectArticlesNow } from "@/app/actions";
+import { ArticleRow, type ReadingArticle } from "@/components/article-row";
+import { PageFrame } from "@/components/chrome/primitives";
 import { imageSlot, resizedImage } from "@/lib/resized-image";
 import {
   ApiError,
@@ -35,6 +27,13 @@ type HomeSearchResult = {
   added: number;
   scheduled: boolean;
   async?: boolean;
+};
+
+type FeedItem = {
+  key: string;
+  findId?: string;
+  rank: number;
+  article: ReadingArticle;
 };
 
 const HIGHLIGHT_COUNT = 4;
@@ -109,11 +108,129 @@ function requestFindOpen(pendingKey: string) {
   return task;
 }
 
+function buildMixedFeed({
+  highlights,
+  briefs,
+  finds,
+  articles,
+}: {
+  highlights: Find[];
+  briefs: BriefSummary[];
+  finds: Find[];
+  articles: ArticleSummary[];
+}): FeedItem[] {
+  const seenUrls = new Set<string>();
+  const seenArticleIds = new Set<string>();
+
+  for (const highlight of highlights) {
+    seenUrls.add(highlight.url);
+    if (highlight.articleId) {
+      seenArticleIds.add(highlight.articleId);
+    }
+  }
+
+  const items: FeedItem[] = [];
+
+  briefs.forEach((brief, index) => {
+    if (seenArticleIds.has(brief._id) || seenUrls.has(brief.url)) {
+      return;
+    }
+    seenArticleIds.add(brief._id);
+    seenUrls.add(brief.url);
+    const baseSource = brief.source || "Brief";
+    const sourceLabel = brief.format
+      ? `${baseSource} · ${briefFormatLabel(brief.format)}`
+      : baseSource;
+    items.push({
+      key: `brief:${brief._id}`,
+      rank: 100 - index * 14,
+      article: {
+        title: brief.title,
+        href: `/read/${brief._id}`,
+        url: brief.url,
+        saved: articles.some((article) => article.url === brief.url),
+        source: sourceLabel,
+        host: hostOf(brief.url),
+        imageUrl: brief.imageUrl,
+        excerpt: brief.excerpt,
+        publishedAt: brief.publishedAt ?? brief._creationTime,
+        wordCount: brief.wordCount,
+      },
+    });
+  });
+
+  finds.forEach((find, index) => {
+    if (
+      seenUrls.has(find.url) ||
+      (find.articleId && seenArticleIds.has(find.articleId))
+    ) {
+      return;
+    }
+    seenUrls.add(find.url);
+    if (find.articleId) {
+      seenArticleIds.add(find.articleId);
+    }
+    const scoreBoost =
+      typeof find.score === "number" && Number.isFinite(find.score)
+        ? Math.max(-10, Math.min(20, find.score * 10))
+        : 0;
+    const isSaved =
+      find.status === "saved" ||
+      articles.some(
+        (article) =>
+          article.url === find.url || article._id === find.articleId,
+      );
+    items.push({
+      key: `find:${find._id}`,
+      findId: find._id,
+      rank: 96 - index * 7 + scoreBoost + (find.imageUrl ? 4 : 0),
+      article: {
+        title: find.title,
+        href: find.articleId ? `/read/${find.articleId}` : find.url,
+        url: find.url,
+        saved: isSaved,
+        source: find.host,
+        host: find.host,
+        imageUrl: find.imageUrl,
+        excerpt: find.excerpt,
+        publishedAt: find.publishedAt,
+      },
+    });
+  });
+
+  articles.forEach((article, index) => {
+    if (seenArticleIds.has(article._id) || seenUrls.has(article.url)) {
+      return;
+    }
+    seenArticleIds.add(article._id);
+    seenUrls.add(article.url);
+    const host = hostOf(article.url);
+    items.push({
+      key: `article:${article._id}`,
+      rank: 93 - index * 7.5 + (article.imageUrl ? 3 : 0),
+      article: {
+        ...article,
+        href: `/read/${article._id}`,
+        url: article.url,
+        saved: true,
+        source: host || article.source || article.author || "Saved",
+        host,
+        imageUrl: article.imageUrl,
+      },
+    });
+  });
+
+  items.sort((a, b) => b.rank - a.rank);
+  return items;
+}
+
 function HighlightCard({
   find,
+  tone,
   eager = false,
 }: {
   find: Find;
+  tone: number;
   eager?: boolean;
 }) {
   const [failedImage, setFailedImage] = useState<string>();
@@ -124,6 +241,7 @@ function HighlightCard({
   return (
     <Link
       href={find.articleId ? `/read/${find.articleId}` : find.url}
+      data-tone={tone % 4}
       className="queue-focus queue-highlight-card"
     >
       {hasImage ? (
@@ -135,22 +253,11 @@ function HighlightCard({
           loading={eager ? "eager" : "lazy"}
           decoding="async"
           onError={() => setFailedImage(imageUrl)}
-          className="absolute inset-0 h-full w-full object-cover"
+          className="queue-card-art absolute inset-0 h-full w-full object-cover"
         />
       ) : null}
-      <span
-        className="queue-highlight-scrim"
-        data-plain={hasImage ? undefined : "true"}
-      >
-        <h3
-          className={
-            hasImage
-              ? "queue-highlight-title"
-              : "queue-highlight-title text-foreground"
-          }
-        >
-          {title}
-        </h3>
+      <span className="queue-highlight-scrim">
+        <h3 className="queue-highlight-title">{title}</h3>
       </span>
     </Link>
   );
@@ -177,14 +284,8 @@ export function HomeView({
   const [pending, setPending] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(loadError);
-  const [dismissedIds, setDismissedIds] = useState<string[]>([]);
-  const [dismissedBriefIds, setDismissedBriefIds] = useState<string[]>([]);
   const allBriefs = briefs.length > 0 ? briefs : brief ? [brief] : [];
-  const visibleBriefs = allBriefs.filter(
-    (item) => !dismissedBriefIds.includes(item._id),
-  );
-  const visibleFinds = finds.filter((find) => !dismissedIds.includes(find._id));
-  const pendingKey = visibleFinds
+  const pendingKey = finds
     .filter((find) => !find.articleId)
     .map((find) => find._id)
     .join("\n");
@@ -281,84 +382,41 @@ export function HomeView({
     }
   }
 
-  async function onDismissFind(findId: string) {
-    setError(null);
-    setDismissedIds((prev) =>
-      prev.includes(findId) ? prev : [...prev, findId],
-    );
-    try {
-      const result = await dismissFindAction(findId);
-      if ("error" in result) {
-        setDismissedIds((prev) => prev.filter((id) => id !== findId));
-        setError(result.error);
-        return;
-      }
-      router.refresh();
-    } catch (caught) {
-      setDismissedIds((prev) => prev.filter((id) => id !== findId));
-      setError(
-        caught instanceof Error
-          ? caught.message
-          : "Could not dismiss that article.",
-      );
-    }
-  }
-
-  async function onDismissBrief(articleId: string) {
-    setError(null);
-    setDismissedBriefIds((prev) =>
-      prev.includes(articleId) ? prev : [...prev, articleId],
-    );
-    try {
-      const result = await setBriefFeedbackAction(articleId, "dismissed");
-      if ("error" in result) {
-        setDismissedBriefIds((prev) => prev.filter((id) => id !== articleId));
-        setError(result.error);
-        return;
-      }
-      router.refresh();
-    } catch (caught) {
-      setDismissedBriefIds((prev) => prev.filter((id) => id !== articleId));
-      setError(
-        caught instanceof Error
-          ? caught.message
-          : "Could not dismiss that brief.",
-      );
-    }
-  }
-
-  const highlights = selectHighlights(visibleFinds, HIGHLIGHT_COUNT);
+  const highlights = selectHighlights(finds, HIGHLIGHT_COUNT);
   const highlightIds = new Set(highlights.map((find) => find._id));
-  const listFinds = visibleFinds.filter((find) => !highlightIds.has(find._id));
-  const hasArticleItems = visibleBriefs.length > 0 || listFinds.length > 0;
-  const showArticlesSection =
-    hasArticleItems ||
-    visibleFinds.length === 0 ||
-    showFindButton ||
-    Boolean(message) ||
-    Boolean(error);
+  const listFinds = finds.filter((find) => !highlightIds.has(find._id));
+  const mixedFeed = buildMixedFeed({
+    highlights,
+    briefs: allBriefs,
+    finds: listFinds,
+    articles,
+  });
+  const hasAnyContent = highlights.length > 0 || mixedFeed.length > 0;
 
   return (
-    <AppChrome>
-      <PageFrame label="Home" className="gap-6 sm:gap-8">
-        <Heading level={1} className="sr-only text-3xl">
-          Home
-        </Heading>
+    <PageFrame label="Home" className="gap-6 sm:gap-7">
+      <Heading level={1} className="sr-only text-3xl">
+        Home
+      </Heading>
 
-        <VStack
-          as="section"
-          gap={0}
-          aria-labelledby="highlights-heading"
-          className="min-w-0"
-        >
-          <Heading
-            level={2}
-            id="highlights-heading"
-            className="sr-only text-2xl font-semibold tracking-tight"
+        {message ? (
+          <Text as="p" type="supporting" role="status">
+            {message}
+          </Text>
+        ) : null}
+        {error ? (
+          <Text as="p" className="text-destructive" role="alert">
+            {error}
+          </Text>
+        ) : null}
+
+        {highlights.length > 0 ? (
+          <VStack
+            as="section"
+            gap={0}
+            aria-label="Highlights"
+            className="min-w-0"
           >
-            Highlights
-          </Heading>
-          {highlights.length ? (
             <div className="queue-highlights min-w-0">
               <div
                 className="queue-highlight-scroller"
@@ -369,168 +427,54 @@ export function HomeView({
                   <HighlightCard
                     key={find._id}
                     find={find}
+                    tone={index}
                     eager={index === 0}
                   />
                 ))}
               </div>
             </div>
-          ) : (
-            <VStack gap={2} paddingBlock={5} hAlign="start">
-              <Text color="secondary">
-                Highlights from your sources will appear here.
-              </Text>
-              <Button
-                as={Link}
-                href="/settings"
-                label="Edit topics and sources"
-                variant="ghost"
-                size="sm"
-              />
-            </VStack>
-          )}
-        </VStack>
-
-        {/* Continue reading — reserved slot for engagement.maxProgress cards */}
-
-        {showArticlesSection && (
-          <VStack as="section" gap={2} aria-labelledby="for-you-heading">
-            <SectionHeader
-              id="for-you-heading"
-              title="For you"
-              href={!showFindButton ? "/briefs" : undefined}
-              actionLabel={!showFindButton ? "All briefs →" : undefined}
-              action={
-                showFindButton ? (
-                  <HStack gap={3} vAlign="center">
-                    <Link
-                      href="/briefs"
-                      className="queue-focus rounded-sm text-xs text-muted-foreground transition-colors hover:text-foreground"
-                    >
-                      <Text color="inherit" className="text-xs">
-                        All briefs →
-                      </Text>
-                    </Link>
-                    <Button
-                      label={pending ? "Finding…" : "Find articles"}
-                      onClick={onCollect}
-                      isLoading={pending}
-                      variant="ghost"
-                      size="sm"
-                    />
-                  </HStack>
-                ) : undefined
-              }
-            />
-            {message && (
-              <Text as="p" type="supporting" role="status">
-                {message}
-              </Text>
-            )}
-            {error && (
-              <Text as="p" className="text-destructive" role="alert">
-                {error}
-              </Text>
-            )}
-            {hasArticleItems ? (
-              <VStack as="ul" gap={0}>
-                {visibleBriefs.map((item) => {
-                  const baseSource = item.source || "Brief";
-                  const sourceLabel = item.format
-                    ? `${baseSource} · ${briefFormatLabel(item.format)}`
-                    : baseSource;
-                  return (
-                    <ArticleRow
-                      key={item._id}
-                      onDismiss={() => onDismissBrief(item._id)}
-                      article={{
-                        title: item.title,
-                        href: `/read/${item._id}`,
-                        url: item.url,
-                        saved: articles.some(
-                          (article) => article.url === item.url,
-                        ),
-                        source: sourceLabel,
-                        host: hostOf(item.url),
-                        imageUrl: item.imageUrl,
-                        excerpt: item.excerpt,
-                        publishedAt: item.publishedAt,
-                        wordCount: item.wordCount,
-                      }}
-                    />
-                  );
-                })}
-                {listFinds.map((find) => (
-                  <ArticleRow
-                    key={find._id}
-                    findId={find._id}
-                    onDismiss={() => onDismissFind(find._id)}
-                    article={{
-                      title: find.title,
-                      href: find.articleId
-                        ? `/read/${find.articleId}`
-                        : find.url,
-                      url: find.url,
-                      saved:
-                        find.status === "saved" ||
-                        articles.some(
-                          (article) =>
-                            article.url === find.url ||
-                            article._id === find.articleId,
-                        ),
-                      source: find.host,
-                      host: find.host,
-                      imageUrl: find.imageUrl,
-                      excerpt: find.excerpt,
-                      publishedAt: find.publishedAt,
-                    }}
-                  />
-                ))}
-              </VStack>
-            ) : (
-              <VStack paddingBlock={6}>
-                <Text color="secondary">
-                  {visibleFinds.length > 0
-                    ? "Everything new is highlighted above."
-                    : "No new articles yet."}
-                </Text>
-              </VStack>
-            )}
           </VStack>
-        )}
+        ) : null}
 
-        <VStack as="section" gap={2} aria-labelledby="saved-heading">
-          <SectionHeader
-            id="saved-heading"
-            title="Saved"
-            href="/saved"
-            actionLabel="See all →"
+        {mixedFeed.length > 0 ? (
+          <VStack as="ul" gap={0.5} aria-label="Feed">
+            {mixedFeed.map((item) => (
+              <ArticleRow
+                key={item.key}
+                findId={item.findId}
+                hideBookmark
+                article={item.article}
+              />
+            ))}
+          </VStack>
+        ) : null}
+
+        {!hasAnyContent ? (
+          <VStack gap={3} paddingBlock={8} hAlign="start">
+            <Text color="secondary">
+              Add a source in Settings or tap + to save a URL.
+            </Text>
+            <Button
+              as={Link}
+              href="/settings"
+              label="Edit topics and sources"
+              variant="ghost"
+              size="sm"
+            />
+          </VStack>
+        ) : null}
+
+      {showFindButton ? (
+        <HStack gap={2} hAlign="end" vAlign="center">
+          <Button
+            label={pending ? "Finding…" : "Find articles"}
+            onClick={onCollect}
+            isLoading={pending}
+            variant="ghost"
+            size="sm"
           />
-          {articles.length ? (
-            <VStack as="ul" gap={0}>
-              {articles.slice(0, 5).map((article) => (
-                <ArticleRow
-                  key={article._id}
-                  article={{
-                    ...article,
-                    href: `/read/${article._id}`,
-                    url: article.url,
-                    saved: true,
-                    source: article.author || article.source || "Saved article",
-                    host: hostOf(article.url),
-                    imageUrl: article.imageUrl,
-                  }}
-                />
-              ))}
-            </VStack>
-          ) : (
-            <VStack paddingBlock={6}>
-              <Text color="secondary">
-                Nothing saved yet. Tap + to paste a URL.
-              </Text>
-            </VStack>
-          )}
-        </VStack>
-      </PageFrame>
-    </AppChrome>
+        </HStack>
+      ) : null}
+    </PageFrame>
   );
 }

@@ -22,6 +22,8 @@ import type * as research from "../research.js";
 import type * as researchAction from "../researchAction.js";
 import type * as safari from "../safari.js";
 import type * as settings from "../settings.js";
+import type * as xBookmarks from "../xBookmarks.js";
+import type * as xBookmarksAction from "../xBookmarksAction.js";
 
 import type {
   ApiFromModules,
@@ -44,6 +46,8 @@ declare const fullApi: ApiFromModules<{
   researchAction: typeof researchAction;
   safari: typeof safari;
   settings: typeof settings;
+  xBookmarks: typeof xBookmarks;
+  xBookmarksAction: typeof xBookmarksAction;
 }>;
 
 /**

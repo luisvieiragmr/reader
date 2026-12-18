@@ -3,6 +3,7 @@ import { NextResponse } from "next/server";
 
 const isPublicRoute = createRouteMatcher([
   "/",
+  "/landing",
   "/sign-in(.*)",
   "/sign-up(.*)",
   // OAuth discovery is public; MCP validates its own OAuth bearer token.
@@ -24,6 +25,13 @@ const isReaderApi = createRouteMatcher([
 
 export default clerkMiddleware(async (auth, req) => {
   const url = new URL(req.url);
+  if (url.pathname === "/") {
+    const { userId } = await auth();
+    if (!userId) {
+      return NextResponse.rewrite(new URL("/landing", req.url));
+    }
+    return;
+  }
   if (url.pathname === "/saved" && url.searchParams.get("tab") === "search") {
     url.pathname = "/chat";
     url.search = "";

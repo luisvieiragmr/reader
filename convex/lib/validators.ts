@@ -14,7 +14,12 @@ export const articleDoc = v.object({
   bodyHtml: v.string(),
   wordCount: v.number(),
   origin: v.optional(
-    v.union(v.literal("saved"), v.literal("found"), v.literal("brief")),
+    v.union(
+      v.literal("saved"),
+      v.literal("found"),
+      v.literal("brief"),
+      v.literal("bookmark"),
+    ),
   ),
 });
 

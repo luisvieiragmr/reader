@@ -16,7 +16,12 @@ export default defineSchema({
     wordCount: v.number(),
     // Missing means a saved article from before finds were extracted.
     origin: v.optional(
-      v.union(v.literal("saved"), v.literal("found"), v.literal("brief")),
+      v.union(
+        v.literal("saved"),
+        v.literal("found"),
+        v.literal("brief"),
+        v.literal("bookmark"),
+      ),
     ),
   })
     .index("by_user", ["userId"])
@@ -217,4 +222,34 @@ export default defineSchema({
       "processed",
       "queuedAt",
     ]),
+
+  // Per-user X OAuth 2.0 connection for bookmark syncing. Tokens are encrypted at rest.
+  xConnections: defineTable({
+    userId: v.string(),
+    xUserId: v.string(),
+    xUsername: v.string(),
+    xName: v.optional(v.string()),
+    encryptedAccessToken: v.string(),
+    encryptedRefreshToken: v.optional(v.string()),
+    tokenExpiresAt: v.number(),
+    scope: v.string(),
+    syncEnabled: v.boolean(),
+    nextSyncAt: v.union(v.number(), v.null()),
+    syncingSince: v.optional(v.number()),
+    lastSyncedAt: v.optional(v.number()),
+    lastSyncAdded: v.optional(v.number()),
+    lastError: v.optional(v.string()),
+  })
+    .index("by_user", ["userId"])
+    .index("by_syncEnabled_and_nextSyncAt", ["syncEnabled", "nextSyncAt"]),
+
+  // Tracks imported X bookmark tweet IDs per user for deduplication and incremental stop.
+  xSyncedBookmarks: defineTable({
+    userId: v.string(),
+    tweetId: v.string(),
+    articleIds: v.array(v.id("articles")),
+    syncedAt: v.number(),
+  })
+    .index("by_user_and_tweetId", ["userId", "tweetId"])
+    .index("by_user_and_syncedAt", ["userId", "syncedAt"]),
 });

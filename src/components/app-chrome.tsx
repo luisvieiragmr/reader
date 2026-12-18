@@ -1,8 +1,12 @@
 "use client";
 
 import {
+  createContext,
+  useCallback,
+  useContext,
   useEffect,
   useId,
+  useMemo,
   useRef,
   useState,
   type ReactNode,
@@ -24,7 +28,6 @@ import { AddUrlForm } from "@/components/add-url-form";
 import { SearchPalette } from "@/components/chrome/search-palette";
 import {
   ChromeCircleButton,
-  ChromeIconButton,
   ChromePill,
   ProgressHairline,
 } from "@/components/chrome/primitives";
@@ -39,13 +42,155 @@ export type ReaderMobileAction = {
   onSelect: () => void;
 };
 
+export type AppChromeOverride = {
+  leftExtras?: ReactNode;
+  rightExtras?: ReactNode;
+  mobileActions?: ReaderMobileAction[];
+  showBottomNav?: boolean;
+  minimalHeader?: boolean;
+  hidden?: boolean;
+};
+
+type SlotState = {
+  ownerId: string;
+  override: AppChromeOverride;
+} | null;
+
+type ChromeSlotContextValue = {
+  setSlot: (ownerId: string, override: AppChromeOverride) => void;
+  clearSlot: (ownerId: string) => void;
+};
+
+type ProgressState = {
+  ownerId: string;
+  value: number | undefined;
+} | null;
+
+type ProgressSetterContextValue = {
+  setProgress: (ownerId: string, value: number | undefined) => void;
+  clearProgress: (ownerId: string) => void;
+};
+
+const ChromeSlotContext = createContext<ChromeSlotContextValue | null>(null);
+const ProgressValueContext = createContext<number | undefined>(undefined);
+const ProgressSetterContext = createContext<ProgressSetterContextValue | null>(
+  null,
+);
+
+export function useAppChromeOverride(override: AppChromeOverride) {
+  const ctx = useContext(ChromeSlotContext);
+  const ownerId = useId();
+
+  useEffect(() => {
+    if (!ctx) {
+      return;
+    }
+    ctx.setSlot(ownerId, override);
+  }, [ctx, ownerId, override]);
+
+  useEffect(() => {
+    if (!ctx) {
+      return;
+    }
+    return () => {
+      ctx.clearSlot(ownerId);
+    };
+  }, [ctx, ownerId]);
+}
+
+export function useAppChromeProgress(progress: number | undefined) {
+  const ctx = useContext(ProgressSetterContext);
+  const ownerId = useId();
+
+  useEffect(() => {
+    if (!ctx) {
+      return;
+    }
+    ctx.setProgress(ownerId, progress);
+  }, [ctx, ownerId, progress]);
+
+  useEffect(() => {
+    if (!ctx) {
+      return;
+    }
+    return () => {
+      ctx.clearProgress(ownerId);
+    };
+  }, [ctx, ownerId]);
+}
+
+export function AppChromeHidden({ children }: { children: ReactNode }) {
+  const override = useMemo<AppChromeOverride>(() => ({ hidden: true }), []);
+  useAppChromeOverride(override);
+  return <>{children}</>;
+}
+
+function ChromeProgressProvider({
+  staticProgress,
+  children,
+}: {
+  staticProgress?: number;
+  children: ReactNode;
+}) {
+  const [progressState, setProgressState] = useState<ProgressState>(null);
+
+  const setProgress = useCallback(
+    (ownerId: string, value: number | undefined) => {
+      setProgressState((current) => {
+        if (current?.ownerId === ownerId && current.value === value) {
+          return current;
+        }
+        return { ownerId, value };
+      });
+    },
+    [],
+  );
+
+  const clearProgress = useCallback((ownerId: string) => {
+    setProgressState((current) =>
+      current?.ownerId === ownerId ? null : current,
+    );
+  }, []);
+
+  const setterValue = useMemo(
+    () => ({ setProgress, clearProgress }),
+    [setProgress, clearProgress],
+  );
+
+  const effectiveProgress =
+    typeof progressState?.value === "number"
+      ? progressState.value
+      : staticProgress;
+
+  return (
+    <ProgressSetterContext.Provider value={setterValue}>
+      <ProgressValueContext.Provider value={effectiveProgress}>
+        {children}
+      </ProgressValueContext.Provider>
+    </ProgressSetterContext.Provider>
+  );
+}
+
+function ChromeProgressBar() {
+  const progress = useContext(ProgressValueContext);
+  if (typeof progress !== "number") {
+    return null;
+  }
+  return (
+    <VStack className="pointer-events-none fixed inset-x-0 top-0 z-30">
+      <ProgressHairline value={progress} />
+    </VStack>
+  );
+}
+
 export function AppChrome({
   children,
-  leftExtras,
-  rightExtras,
-  mobileActions,
-  progress,
-  showBottomNav = true,
+  leftExtras: leftExtrasProp,
+  rightExtras: rightExtrasProp,
+  mobileActions: mobileActionsProp,
+  progress: progressProp,
+  showBottomNav: showBottomNavProp = true,
+  minimalHeader: minimalHeaderProp = false,
 }: {
   children: ReactNode;
   leftExtras?: ReactNode;
@@ -53,32 +198,72 @@ export function AppChrome({
   mobileActions?: ReaderMobileAction[];
   progress?: number;
   showBottomNav?: boolean;
+  minimalHeader?: boolean;
 }) {
   const pathname = usePathname();
-  const router = useRouter();
   const { cycleTheme, theme } = useAppearance();
-  const onHome = pathname === "/" || pathname.startsWith("/read/");
-  const onSaved = pathname === "/saved";
-  const onSettings = pathname.startsWith("/settings");
-  const [composerOpen, setComposerOpen] = useState(false);
+  const isReaderRoute = pathname.startsWith("/read/");
+  const onHome = pathname === "/" || isReaderRoute;
+  const onSaved = pathname === "/saved" || pathname.startsWith("/briefs");
+  const onSettings =
+    pathname.startsWith("/settings") || pathname.startsWith("/extension");
+
+  const [slot, setSlotState] = useState<SlotState>(null);
+  const [composerOpenPath, setComposerOpenPath] = useState<string | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
-  const [moreOpen, setMoreOpen] = useState(false);
+  const [moreOpenPath, setMoreOpenPath] = useState<string | null>(null);
+  const composerOpen = composerOpenPath === pathname;
+  const moreOpen = moreOpenPath === pathname;
   const moreRef = useRef<HTMLDivElement>(null);
   const moreBtnRef = useRef<HTMLButtonElement>(null);
   const moreMenuId = useId();
 
+  const setSlot = useCallback((ownerId: string, override: AppChromeOverride) => {
+    setSlotState({ ownerId, override });
+  }, []);
+
+  const clearSlot = useCallback((ownerId: string) => {
+    setSlotState((current) => (current?.ownerId === ownerId ? null : current));
+  }, []);
+
+  const slotContextValue = useMemo(
+    () => ({ setSlot, clearSlot }),
+    [setSlot, clearSlot],
+  );
+
+  const override = slot?.override;
+  const hidden = override?.hidden ?? false;
+  const minimalHeader =
+    override?.minimalHeader ?? (minimalHeaderProp || isReaderRoute);
+  const showBottomNav = override?.showBottomNav ?? showBottomNavProp;
+  const leftExtras =
+    override?.leftExtras !== undefined
+      ? override.leftExtras
+      : leftExtrasProp ?? (isReaderRoute ? <ReaderBackButton /> : null);
+  const rightExtras =
+    override?.rightExtras !== undefined
+      ? override.rightExtras
+      : rightExtrasProp;
+  const mobileActions =
+    override?.mobileActions !== undefined
+      ? override.mobileActions
+      : mobileActionsProp;
+
   useEffect(() => {
+    if (hidden) {
+      return;
+    }
     function onKey(event: KeyboardEvent) {
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
         event.preventDefault();
         setPaletteOpen(true);
-        setComposerOpen(false);
-        setMoreOpen(false);
+        setComposerOpenPath(null);
+        setMoreOpenPath(null);
       }
     }
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
-  }, []);
+  }, [hidden]);
 
   useEffect(() => {
     if (!moreOpen) {
@@ -86,13 +271,13 @@ export function AppChrome({
     }
     function onKey(event: KeyboardEvent) {
       if (event.key === "Escape") {
-        setMoreOpen(false);
+        setMoreOpenPath(null);
         moreBtnRef.current?.focus();
       }
     }
     function onPointer(event: PointerEvent) {
       if (!moreRef.current?.contains(event.target as Node)) {
-        setMoreOpen(false);
+        setMoreOpenPath(null);
       }
     }
     document.addEventListener("keydown", onKey);
@@ -103,236 +288,241 @@ export function AppChrome({
     };
   }, [moreOpen]);
 
-  useEffect(() => {
-    setMoreOpen(false);
-  }, [pathname]);
-
   const hasMobileMenu = Boolean(mobileActions?.length);
 
   return (
-    <main className="relative flex min-h-dvh flex-col bg-body text-primary">
-      {typeof progress === "number" ? (
-        <div className="pointer-events-none absolute inset-x-0 top-0 z-20">
-          <ProgressHairline value={progress} />
-        </div>
-      ) : null}
+    <ChromeSlotContext.Provider value={slotContextValue}>
+      <ChromeProgressProvider staticProgress={progressProp}>
+        <VStack className="relative min-h-dvh bg-body text-primary">
+          {!hidden ? <ChromeProgressBar /> : null}
 
-      <header className="sticky top-0 z-10 bg-body/92 backdrop-blur-md">
-        <div className="mx-auto grid h-14 w-full max-w-6xl grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-2 px-4 sm:h-[3.75rem] sm:px-6">
-          <div className="flex min-w-0 items-center justify-start gap-1.5">
-            {leftExtras}
-            <button
-              type="button"
-              className="queue-focus queue-chrome-search"
-              aria-label="Search"
-              onClick={() => {
-                setPaletteOpen(true);
-                setComposerOpen(false);
-                setMoreOpen(false);
-              }}
-            >
-              <Search className="size-3.5 shrink-0" strokeWidth={1.8} />
-              <span className="hidden sm:inline">Search</span>
-              <kbd className="queue-chrome-search-kbd hidden sm:inline">
-                ⌘K
-              </kbd>
-            </button>
-          </div>
+          {!hidden ? (
+            <header className="queue-header-fade sticky top-0 z-20">
+              <div className="mx-auto grid h-16 w-full max-w-[45rem] grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-2 px-5 sm:px-6">
+                <div className="flex min-w-0 items-center justify-start gap-2">
+                  {leftExtras}
+                  {!minimalHeader ? (
+                    <ChromeCircleButton
+                      aria-label="Search"
+                      onClick={() => {
+                        setPaletteOpen(true);
+                        setComposerOpenPath(null);
+                        setMoreOpenPath(null);
+                      }}
+                    >
+                      <Search className="size-4" strokeWidth={1.85} />
+                    </ChromeCircleButton>
+                  ) : null}
+                </div>
 
-          <Link
-            href="/"
-            className="queue-focus inline-flex size-[34px] items-center justify-center font-serif text-[27px] font-semibold leading-none tracking-[-0.04em] text-foreground"
-            aria-label="Queue home"
-          >
-            Q
-          </Link>
-
-          <div className="flex items-center justify-end gap-1.5">
-            {rightExtras ? (
-              <div className="hidden items-center gap-1.5 md:flex">{rightExtras}</div>
-            ) : null}
-
-            {hasMobileMenu ? (
-              <div className="relative md:hidden" ref={moreRef}>
-                <ChromeCircleButton
-                  ref={moreBtnRef}
-                  aria-label="More reader actions"
-                  aria-expanded={moreOpen}
-                  aria-controls={moreMenuId}
-                  active={moreOpen}
-                  onClick={() => {
-                    setMoreOpen((open) => !open);
-                    setComposerOpen(false);
-                  }}
-                >
-                  <MoreHorizontal className="size-4" strokeWidth={1.9} />
-                </ChromeCircleButton>
-                {moreOpen ? (
-                  <VStack
-                    id={moreMenuId}
-                    role="menu"
-                    gap={0.5}
-                    padding={1.5}
-                    className="queue-chrome-menu absolute right-0 top-11 z-30 w-56"
+                {!minimalHeader ? (
+                  <Link
+                    href="/"
+                    className="queue-focus inline-flex size-[34px] items-center justify-center rounded-full font-serif text-[26px] font-semibold leading-none tracking-[-0.04em] text-foreground"
+                    aria-label="Queue home"
                   >
-                    {mobileActions?.map((action) => (
-                      <button
-                        key={action.id}
-                        type="button"
-                        role="menuitem"
-                        className="queue-focus flex w-full items-center justify-between gap-2 rounded-[9px] px-2.5 py-2 text-left text-[12.5px] text-foreground transition-colors hover:bg-muted"
+                    Q
+                  </Link>
+                ) : (
+                  <span aria-hidden="true" />
+                )}
+
+                <div className="flex items-center justify-end gap-2">
+                  {rightExtras ? (
+                    <div className="hidden items-center gap-2 md:flex">
+                      {rightExtras}
+                    </div>
+                  ) : null}
+
+                  {hasMobileMenu ? (
+                    <div className="relative md:hidden" ref={moreRef}>
+                      <ChromeCircleButton
+                        ref={moreBtnRef}
+                        aria-label="More reader actions"
+                        aria-expanded={moreOpen}
+                        aria-controls={moreMenuId}
+                        active={moreOpen}
                         onClick={() => {
-                          setMoreOpen(false);
-                          action.onSelect();
+                          setMoreOpenPath((current) =>
+                            current === pathname ? null : pathname,
+                          );
+                          setComposerOpenPath(null);
                         }}
                       >
-                        <span className="inline-flex items-center gap-2.5 text-muted-foreground">
-                          {action.icon}
-                          <span className="text-foreground">{action.label}</span>
-                        </span>
-                        {action.meta ? (
-                          <span className="text-[11px] text-muted-foreground">
-                            {action.meta}
-                          </span>
-                        ) : null}
-                      </button>
-                    ))}
-                    <div
-                      role="separator"
-                      className="my-1 mx-1.5 h-px bg-border"
+                        <MoreHorizontal className="size-4" strokeWidth={1.9} />
+                      </ChromeCircleButton>
+                      {moreOpen ? (
+                        <VStack
+                          id={moreMenuId}
+                          role="menu"
+                          gap={0.5}
+                          padding={1.5}
+                          className="queue-chrome-menu absolute right-0 top-11 z-30 w-56"
+                        >
+                          {mobileActions?.map((action) => (
+                            <button
+                              key={action.id}
+                              type="button"
+                              role="menuitem"
+                              className="queue-focus flex w-full items-center justify-between gap-2 rounded-[10px] px-2.5 py-2 text-left text-[12.5px] text-foreground transition-colors hover:bg-muted"
+                              onClick={() => {
+                                setMoreOpenPath(null);
+                                action.onSelect();
+                              }}
+                            >
+                              <span className="inline-flex items-center gap-2.5 text-muted-foreground">
+                                {action.icon}
+                                <span className="text-foreground">
+                                  {action.label}
+                                </span>
+                              </span>
+                              {action.meta ? (
+                                <span className="text-[11px] text-muted-foreground">
+                                  {action.meta}
+                                </span>
+                              ) : null}
+                            </button>
+                          ))}
+                          <div
+                            role="separator"
+                            className="mx-1.5 my-1 h-px bg-border"
+                          />
+                          <button
+                            type="button"
+                            role="menuitem"
+                            className="queue-focus flex w-full items-center justify-between gap-2 rounded-[10px] px-2.5 py-2 text-left text-[12.5px] text-foreground transition-colors hover:bg-muted"
+                            onClick={() => {
+                              setMoreOpenPath(null);
+                              cycleTheme();
+                            }}
+                          >
+                            <span className="inline-flex items-center gap-2.5 text-muted-foreground">
+                              <Sun className="size-3.5" strokeWidth={1.8} />
+                              <span className="text-foreground">Theme</span>
+                            </span>
+                            <span className="text-[11px] text-muted-foreground">
+                              {THEME_LABELS[theme]}
+                            </span>
+                          </button>
+                          <button
+                            type="button"
+                            role="menuitem"
+                            className="queue-focus flex w-full items-center justify-between gap-2 rounded-[10px] px-2.5 py-2 text-left text-[12.5px] text-foreground transition-colors hover:bg-muted"
+                            onClick={() => {
+                              setMoreOpenPath(null);
+                              setComposerOpenPath(pathname);
+                            }}
+                          >
+                            <span className="inline-flex items-center gap-2.5 text-muted-foreground">
+                              <Plus className="size-3.5" strokeWidth={1.9} />
+                              <span className="text-foreground">
+                                Save a URL
+                              </span>
+                            </span>
+                          </button>
+                        </VStack>
+                      ) : null}
+                    </div>
+                  ) : null}
+
+                  <div
+                    className={
+                      minimalHeader
+                        ? "hidden"
+                        : cn(
+                            "flex items-center gap-2",
+                            hasMobileMenu && "hidden md:flex",
+                          )
+                    }
+                  >
+                    <ChromeCircleButton
+                      aria-label="Save a URL"
+                      aria-expanded={composerOpen}
+                      active={composerOpen}
+                      onClick={() => {
+                        setComposerOpenPath((current) =>
+                          current === pathname ? null : pathname,
+                        );
+                        setMoreOpenPath(null);
+                      }}
+                    >
+                      <Plus className="size-4" strokeWidth={1.9} />
+                    </ChromeCircleButton>
+                    <UserButton
+                      appearance={{
+                        elements: {
+                          avatarBox:
+                            "!size-[36px] shadow-[0_0_0_1px_var(--glass-ring),var(--chrome-shadow-sm)]",
+                        },
+                      }}
                     />
-                    <button
-                      type="button"
-                      role="menuitem"
-                      className="queue-focus flex w-full items-center justify-between gap-2 rounded-[9px] px-2.5 py-2 text-left text-[12.5px] text-foreground transition-colors hover:bg-muted"
-                      onClick={() => {
-                        setMoreOpen(false);
-                        cycleTheme();
-                      }}
-                    >
-                      <span className="inline-flex items-center gap-2.5 text-muted-foreground">
-                        <Sun className="size-3.5" strokeWidth={1.8} />
-                        <span className="text-foreground">Theme</span>
-                      </span>
-                      <span className="text-[11px] text-muted-foreground">
-                        {THEME_LABELS[theme]}
-                      </span>
-                    </button>
-                    <button
-                      type="button"
-                      role="menuitem"
-                      className="queue-focus flex w-full items-center justify-between gap-2 rounded-[9px] px-2.5 py-2 text-left text-[12.5px] text-foreground transition-colors hover:bg-muted"
-                      onClick={() => {
-                        setMoreOpen(false);
-                        setComposerOpen(true);
-                      }}
-                    >
-                      <span className="inline-flex items-center gap-2.5 text-muted-foreground">
-                        <Plus className="size-3.5" strokeWidth={1.9} />
-                        <span className="text-foreground">Save a URL</span>
-                      </span>
-                    </button>
-                  </VStack>
-                ) : null}
+                  </div>
+                </div>
               </div>
-            ) : null}
 
-            <div className={cn(hasMobileMenu && "hidden md:contents")}>
-              <ChromePill>
-                <ChromeIconButton
-                  aria-label={`Switch theme (current ${THEME_LABELS[theme]})`}
-                  onClick={cycleTheme}
-                >
-                  <Sun className="size-3.5" strokeWidth={1.8} />
-                </ChromeIconButton>
-                <ChromeIconButton
-                  aria-label="Save a URL"
-                  aria-expanded={composerOpen}
-                  active={composerOpen}
-                  onClick={() => {
-                    setComposerOpen((open) => !open);
-                    setMoreOpen(false);
-                  }}
-                >
-                  <Plus className="size-3.5" strokeWidth={1.9} />
-                </ChromeIconButton>
+              {composerOpen ? (
+                <VStack className="mx-auto w-full max-w-[45rem] px-5 pb-3 sm:px-6">
+                  <AddUrlForm onCancel={() => setComposerOpenPath(null)} />
+                </VStack>
+              ) : null}
+            </header>
+          ) : null}
+
+          <main className="flex min-h-0 flex-1 flex-col">{children}</main>
+
+          {!hidden && showBottomNav ? (
+            <nav
+              className="queue-bottom-fade pointer-events-none fixed inset-x-0 bottom-0 z-20 flex justify-center px-4 pb-5 pt-10"
+              aria-label="Primary"
+            >
+              <ChromePill elevation="lg" className="pointer-events-auto">
+                <BottomTab
+                  href="/"
+                  label="Home"
+                  active={onHome}
+                  icon={
+                    <Home
+                      className="size-[18px]"
+                      strokeWidth={1.8}
+                      fill={onHome ? "currentColor" : "none"}
+                    />
+                  }
+                />
+                <BottomTab
+                  href="/saved"
+                  label="Saved"
+                  active={onSaved}
+                  icon={
+                    <Bookmark
+                      className="size-[18px]"
+                      strokeWidth={1.8}
+                      fill={onSaved ? "currentColor" : "none"}
+                    />
+                  }
+                />
+                <BottomTab
+                  href="/settings"
+                  label="Settings"
+                  active={onSettings}
+                  icon={<Settings className="size-[18px]" strokeWidth={1.8} />}
+                />
               </ChromePill>
-            </div>
+            </nav>
+          ) : null}
 
-            <UserButton
-              appearance={{
-                elements: {
-                  avatarBox:
-                    "!size-[34px] border-2 border-[var(--pill)] shadow-[var(--chrome-shadow-sm)]",
-                },
+          {!hidden ? (
+            <SearchPalette
+              isOpen={paletteOpen}
+              onOpenChange={setPaletteOpen}
+              onRequestSaveUrl={() => {
+                setPaletteOpen(false);
+                setComposerOpenPath(pathname);
               }}
             />
-          </div>
-        </div>
-
-        {composerOpen ? (
-          <div className="mx-auto w-full max-w-3xl px-4 pb-3 sm:px-6">
-            <AddUrlForm onCancel={() => setComposerOpen(false)} />
-          </div>
-        ) : null}
-      </header>
-
-      <div className="flex min-h-0 flex-1 flex-col">{children}</div>
-
-      {showBottomNav ? (
-        <nav
-          className="pointer-events-none fixed inset-x-0 bottom-4 z-20 flex justify-center px-3 md:bottom-5"
-          aria-label="Primary"
-        >
-          <ChromePill elevation="lg" className="pointer-events-auto">
-            <BottomTab
-              href="/"
-              label="Home"
-              active={onHome}
-              icon={
-                <Home
-                  className="size-[19px] sm:size-[17px]"
-                  strokeWidth={1.75}
-                  fill={onHome ? "currentColor" : "none"}
-                />
-              }
-            />
-            <BottomTab
-              href="/saved"
-              label="Saved"
-              active={onSaved}
-              icon={
-                <Bookmark
-                  className="size-[19px] sm:size-[17px]"
-                  strokeWidth={1.75}
-                  fill={onSaved ? "currentColor" : "none"}
-                />
-              }
-            />
-            <BottomTab
-              href="/settings"
-              label="Settings"
-              active={onSettings}
-              icon={
-                <Settings
-                  className="size-[19px] sm:size-[17px]"
-                  strokeWidth={1.75}
-                />
-              }
-            />
-          </ChromePill>
-        </nav>
-      ) : null}
-
-      <SearchPalette
-        isOpen={paletteOpen}
-        onOpenChange={setPaletteOpen}
-        onRequestSaveUrl={() => {
-          setPaletteOpen(false);
-          setComposerOpen(true);
-        }}
-      />
-    </main>
+          ) : null}
+        </VStack>
+      </ChromeProgressProvider>
+    </ChromeSlotContext.Provider>
   );
 }
 
@@ -356,7 +546,6 @@ function BottomTab({
       data-active={active || undefined}
     >
       {icon}
-      <span className="hidden sm:inline">{label}</span>
     </Link>
   );
 }
@@ -379,7 +568,7 @@ export function ReaderBackButton() {
         viewBox="0 0 24 24"
         fill="none"
         stroke="currentColor"
-        strokeWidth="1.8"
+        strokeWidth="1.9"
         strokeLinecap="round"
         strokeLinejoin="round"
         aria-hidden="true"

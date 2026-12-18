@@ -1,8 +1,10 @@
 import { Suspense } from "react";
 import type { Metadata } from "next";
-import { LandingPage } from "@/components/landing/landing-page";
+import { AppChromeHidden } from "@/components/app-chrome";
+import { ConvexAuthMismatch } from "@/components/convex-auth-mismatch";
 import { HomeView } from "@/components/home-view";
-import { Skeleton } from "@/components/ui/skeleton";
+import { LandingPage } from "@/components/landing/landing-page";
+import { HomeSkeleton } from "@/components/page-skeletons";
 import { readerErrorMessage } from "@/lib/convex-request";
 import type {
   ArticleSummary,
@@ -29,39 +31,14 @@ export const metadata: Metadata = {
   },
 };
 
-function HomeFallback() {
-  return (
-    <main className="flex min-h-dvh flex-col bg-body px-5 pt-16 text-primary">
-      <Skeleton className="mx-auto mb-6 h-10 w-40 rounded-lg bg-muted" />
-      <div className="mx-auto flex w-full max-w-xl flex-col gap-4">
-        <Skeleton className="h-12 rounded-xl bg-muted" />
-        <Skeleton className="h-12 rounded-xl bg-muted" />
-        <Skeleton className="h-12 rounded-xl bg-muted" />
-      </div>
-    </main>
-  );
-}
-
-function ConvexAuthMismatch() {
-  return (
-    <main className="flex min-h-dvh flex-col items-center justify-center bg-body px-6 text-center text-primary">
-      <p className="font-serif text-[1.7rem] font-semibold tracking-[-0.04em]">
-        Q
-      </p>
-      <p className="mt-3 max-w-md text-[15px] leading-6 text-secondary">
-        Signed in with Clerk, but Convex has not accepted the session token yet.
-        Create the Clerk JWT template named{" "}
-        <span className="text-primary">convex</span> (or enable the Convex
-        integration), then reload.
-      </p>
-    </main>
-  );
-}
-
 async function HomeContent() {
   const viewer = await openViewer();
   if (viewer.status === "signed-out") {
-    return <LandingPage />;
+    return (
+      <AppChromeHidden>
+        <LandingPage />
+      </AppChromeHidden>
+    );
   }
   if (viewer.status === "missing-convex-token") {
     return <ConvexAuthMismatch />;
@@ -93,7 +70,7 @@ async function HomeContent() {
 
 export default function Home() {
   return (
-    <Suspense fallback={<HomeFallback />}>
+    <Suspense fallback={<HomeSkeleton />}>
       <HomeContent />
     </Suspense>
   );
