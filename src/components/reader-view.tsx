@@ -3,36 +3,59 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
   type RefObject,
 } from "react";
-import { ArrowUpRight, Bookmark, PanelRight, Sparkles } from "lucide-react";
+import {
+  ArrowUpRight,
+  Bookmark,
+  Highlighter,
+  PanelRight,
+  Sparkles,
+} from "lucide-react";
 import { Button } from "@astryxdesign/core/Button";
 import { Heading } from "@astryxdesign/core/Heading";
 import { HStack, VStack } from "@astryxdesign/core/Stack";
 import { Text } from "@astryxdesign/core/Text";
 import { Token } from "@astryxdesign/core/Token";
 import Link from "next/link";
-import { setBriefFeedbackAction } from "@/app/actions";
+import {
+  createHighlightAction,
+  deleteHighlightAction,
+  setBriefFeedbackAction,
+  updateHighlightAction,
+} from "@/app/actions";
 import { ArticleMarkdown } from "@/components/article-markdown";
 import {
-  ReaderBackButton,
   useAppChromeOverride,
   useAppChromeProgress,
   type AppChromeOverride,
   type ReaderMobileAction,
 } from "@/components/app-chrome";
 import {
-  ChromeIconButton,
-  ChromePill,
-} from "@/components/chrome/primitives";
-import {
   AppearanceControls,
   ReaderSidePanel,
 } from "@/components/chrome/reader-side-panel";
-import type { ArticleDetail, BriefProvenance } from "@/lib/reader-api";
+import {
+  HighlightPopover,
+  type HighlightPopoverState,
+} from "@/components/highlight-popover";
+import { ReaderHighlightsPanel } from "@/components/reader-highlights-panel";
+import {
+  applyHighlights,
+  extractSelectionAnchor,
+  unwrapHighlights,
+  type SelectionAnchor,
+} from "@/lib/highlight-anchoring";
+import type {
+  ArticleDetail,
+  ArticleHighlight,
+  BriefProvenance,
+  HighlightColor,
+} from "@/lib/reader-api";
 import { briefFormatLabel, briefSlotLabel } from "../../shared/research-subject";
 import { cleanDisplayText, hostOf } from "../../shared/text-clean";
 
@@ -331,19 +354,266 @@ function useReadingObserver(
   }, [articleId, bodyRef, onProgress]);
 }
 
+function sortHighlights(items: ArticleHighlight[]): ArticleHighlight[] {
+  return [...items].sort(
+    (a, b) =>
+      a.startOffset - b.startOffset || a._creationTime - b._creationTime,
+  );
+}
+
+function flashMark(root: HTMLElement, highlightId: string) {
+  const escaped =
+    typeof CSS !== "undefined" && typeof CSS.escape === "function"
+      ? CSS.escape(highlightId)
+      : highlightId.replace(/"/g, '\\"');
+  const marks = Array.from(
+    root.querySelectorAll<HTMLElement>(`mark[data-highlight-id="${escaped}"]`),
+  );
+  const first = marks[0];
+  if (!first) {
+    return;
+  }
+  first.scrollIntoView({ behavior: "smooth", block: "center" });
+  for (const mark of marks) {
+    mark.setAttribute("data-highlight-flash", "true");
+  }
+  window.setTimeout(() => {
+    for (const mark of marks) {
+      mark.removeAttribute("data-highlight-flash");
+    }
+  }, 1400);
+}
+
 function ReaderArticle({
   article,
   provenance = null,
+  highlights,
+  initialHighlightId,
+  jumpRequest,
+  highlightBusy,
+  highlightError,
+  onCreateHighlight,
+  onUpdateHighlightColor,
+  onDeleteHighlight,
   onProgress,
 }: {
   article: ArticleDetail;
   provenance?: BriefProvenance | null;
+  highlights: ArticleHighlight[];
+  initialHighlightId?: string;
+  jumpRequest: { id: string; seq: number } | null;
+  highlightBusy: boolean;
+  highlightError: string | null;
+  onCreateHighlight: (input: {
+    anchor: SelectionAnchor;
+    color: HighlightColor;
+  }) => Promise<boolean>;
+  onUpdateHighlightColor: (
+    id: string,
+    color: HighlightColor,
+  ) => Promise<boolean>;
+  onDeleteHighlight: (id: string) => Promise<boolean>;
   onProgress?: (value: number) => void;
 }) {
   const bodyRef = useRef<HTMLElement>(null);
+  const [popover, setPopover] = useState<HighlightPopoverState | null>(null);
+  const jumpedInitialRef = useRef<string | null>(null);
   useReadingObserver(article._id, bodyRef, onProgress);
   const showOriginal = !article.url.startsWith("urn:reader:");
   const originalLabel = hostOf(article.url) ?? article.url;
+
+  // Apply and cleanly unwrap DOM <mark> highlights around the memoized markdown tree.
+  useLayoutEffect(() => {
+    const body = bodyRef.current;
+    if (!body) {
+      return;
+    }
+    applyHighlights(body, highlights);
+    return () => {
+      unwrapHighlights(body);
+    };
+  }, [article._id, highlights]);
+
+  // Jump to initial highlight from URL (?highlight=...) once applied.
+  useEffect(() => {
+    if (!initialHighlightId || jumpedInitialRef.current === initialHighlightId) {
+      return;
+    }
+    const body = bodyRef.current;
+    if (!body) {
+      return;
+    }
+    if (!highlights.some((item) => item._id === initialHighlightId)) {
+      return;
+    }
+    jumpedInitialRef.current = initialHighlightId;
+    const frame = requestAnimationFrame(() => {
+      flashMark(body, initialHighlightId);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [initialHighlightId, highlights]);
+
+  // Jump to a highlight requested from the sidebar.
+  useEffect(() => {
+    if (!jumpRequest) {
+      return;
+    }
+    const body = bodyRef.current;
+    if (!body) {
+      return;
+    }
+    flashMark(body, jumpRequest.id);
+  }, [jumpRequest]);
+
+  // Keep open existing-highlight popover in sync with latest highlight data.
+  const activePopover = useMemo<HighlightPopoverState | null>(() => {
+    if (!popover) {
+      return null;
+    }
+    if (popover.kind === "selection") {
+      return popover;
+    }
+    const latest = highlights.find((item) => item._id === popover.highlight._id);
+    if (!latest) {
+      return null;
+    }
+    return { ...popover, highlight: latest };
+  }, [popover, highlights]);
+
+  // Detect text selection inside the article body to show the highlight toolbar.
+  useEffect(() => {
+    const body = bodyRef.current;
+    if (!body) {
+      return;
+    }
+    let timer = 0;
+
+    const inspectSelection = () => {
+      const activeEl = document.activeElement;
+      if (activeEl instanceof Element && activeEl.closest(".highlight-popover")) {
+        return;
+      }
+      const selection = window.getSelection();
+      if (!selection || selection.rangeCount === 0 || selection.isCollapsed) {
+        setPopover((current) =>
+          current?.kind === "selection" ? null : current,
+        );
+        return;
+      }
+      const range = selection.getRangeAt(0);
+      const anchor = extractSelectionAnchor(body, range);
+      if (!anchor) {
+        setPopover((current) =>
+          current?.kind === "selection" ? null : current,
+        );
+        return;
+      }
+      const primaryRect = range.getBoundingClientRect();
+      const rect =
+        primaryRect.width > 0 || primaryRect.height > 0
+          ? primaryRect
+          : range.getClientRects()[0];
+      if (!rect) {
+        return;
+      }
+      setPopover({
+        kind: "selection",
+        anchor,
+        rect: {
+          x: rect.left + rect.width / 2,
+          top: rect.top,
+          bottom: rect.bottom,
+        },
+      });
+    };
+
+    const scheduleInspect = () => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(inspectSelection, 120);
+    };
+
+    const onMouseUp = () => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(inspectSelection, 20);
+    };
+
+    body.addEventListener("mouseup", onMouseUp);
+    body.addEventListener("touchend", scheduleInspect);
+    document.addEventListener("selectionchange", scheduleInspect);
+
+    return () => {
+      window.clearTimeout(timer);
+      body.removeEventListener("mouseup", onMouseUp);
+      body.removeEventListener("touchend", scheduleInspect);
+      document.removeEventListener("selectionchange", scheduleInspect);
+    };
+  }, [article._id]);
+
+  const openMarkPopover = useCallback(
+    (mark: Element) => {
+      const id = mark.getAttribute("data-highlight-id");
+      if (!id) {
+        return;
+      }
+      const found = highlights.find((item) => item._id === id);
+      if (!found) {
+        return;
+      }
+      const rect = mark.getBoundingClientRect();
+      setPopover({
+        kind: "existing",
+        highlight: found,
+        rect: {
+          x: rect.left + rect.width / 2,
+          top: rect.top,
+          bottom: rect.bottom,
+        },
+      });
+    },
+    [highlights],
+  );
+
+  const handleArticleClick = useCallback(
+    (event: React.MouseEvent<HTMLElement>) => {
+      const selection = window.getSelection();
+      if (selection && !selection.isCollapsed) {
+        return;
+      }
+      const target = event.target;
+      if (!(target instanceof Element)) {
+        return;
+      }
+      const mark = target.closest("mark[data-highlight-id]");
+      if (mark) {
+        openMarkPopover(mark);
+      }
+    },
+    [openMarkPopover],
+  );
+
+  const handleArticleKeyDown = useCallback(
+    (event: React.KeyboardEvent<HTMLElement>) => {
+      if (event.key !== "Enter" && event.key !== " ") {
+        return;
+      }
+      const target = event.target;
+      if (!(target instanceof Element)) {
+        return;
+      }
+      const mark = target.closest("mark[data-highlight-id]");
+      if (mark) {
+        event.preventDefault();
+        openMarkPopover(mark);
+      }
+    },
+    [openMarkPopover],
+  );
+
+  const popoverKey = activePopover
+    ? activePopover.kind === "existing"
+      ? `existing:${activePopover.highlight._id}`
+      : `selection:${activePopover.anchor.startOffset}:${activePopover.anchor.endOffset}`
+    : null;
 
   return (
     <div className="article-measure w-full px-5 pb-28 pt-5 sm:px-6 md:pb-32 md:pt-7">
@@ -363,9 +633,41 @@ function ReaderArticle({
         </p>
       ) : null}
 
-      <article ref={bodyRef} className="article-body mt-7">
+      <article
+        key={article._id}
+        ref={bodyRef}
+        className="article-body mt-7"
+        onClick={handleArticleClick}
+        onKeyDown={handleArticleKeyDown}
+      >
         <ArticleMarkdown body={article.bodyHtml} />
       </article>
+
+      {activePopover && popoverKey ? (
+        <HighlightPopover
+          key={popoverKey}
+          state={activePopover}
+          busy={highlightBusy}
+          error={highlightError}
+          onCreate={async (input) => {
+            const ok = await onCreateHighlight(input);
+            if (ok) {
+              window.getSelection()?.removeAllRanges();
+              setPopover(null);
+            }
+          }}
+          onUpdateColor={async (id, color) => {
+            await onUpdateHighlightColor(id, color);
+          }}
+          onDelete={async (id) => {
+            const ok = await onDeleteHighlight(id);
+            if (ok) {
+              setPopover(null);
+            }
+          }}
+          onClose={() => setPopover(null)}
+        />
+      ) : null}
 
       {provenance ? (
         <BriefProvenanceFooter
@@ -511,16 +813,30 @@ function BriefProvenanceFooter({
 export function ReaderView({
   article,
   provenance = null,
+  initialHighlights = [],
+  initialHighlightId,
   loadError = null,
 }: {
   article: ArticleDetail | null;
   provenance?: BriefProvenance | null;
+  initialHighlights?: ArticleHighlight[];
+  initialHighlightId?: string;
   loadError?: string | null;
 }) {
   const [progress, setProgress] = useState(0);
   const [bookmarked, setBookmarked] = useState(true);
   const [panelOpen, setPanelOpen] = useState(false);
   const [panelTab, setPanelTab] = useState("appearance");
+  const [highlights, setHighlights] = useState<ArticleHighlight[]>(() =>
+    sortHighlights(initialHighlights),
+  );
+  const [highlightBusy, setHighlightBusy] = useState(false);
+  const [highlightError, setHighlightError] = useState<string | null>(null);
+  const [jumpRequest, setJumpRequest] = useState<{
+    id: string;
+    seq: number;
+  } | null>(null);
+
   const onProgress = useCallback((value: number) => {
     setProgress(value);
   }, []);
@@ -530,8 +846,145 @@ export function ReaderView({
     setPanelOpen(true);
   }, []);
 
+  const handleCreateHighlight = useCallback(
+    async ({
+      anchor,
+      color,
+    }: {
+      anchor: SelectionAnchor;
+      color: HighlightColor;
+    }): Promise<boolean> => {
+      if (!article) {
+        return false;
+      }
+      setHighlightBusy(true);
+      setHighlightError(null);
+      try {
+        const result = await createHighlightAction({
+          articleId: article._id,
+          quote: anchor.quote,
+          prefix: anchor.prefix || undefined,
+          suffix: anchor.suffix || undefined,
+          startOffset: anchor.startOffset,
+          endOffset: anchor.endOffset,
+          color,
+        });
+        if ("error" in result) {
+          setHighlightError(result.error);
+          return false;
+        }
+        setHighlights((current) => {
+          const without = current.filter(
+            (item) => item._id !== result.highlight._id,
+          );
+          return sortHighlights([...without, result.highlight]);
+        });
+        return true;
+      } catch (caught) {
+        setHighlightError(
+          caught instanceof Error
+            ? caught.message
+            : "Could not save highlight.",
+        );
+        return false;
+      } finally {
+        setHighlightBusy(false);
+      }
+    },
+    [article],
+  );
+
+  const handleUpdateHighlightColor = useCallback(
+    async (id: string, color: HighlightColor): Promise<boolean> => {
+      setHighlightBusy(true);
+      setHighlightError(null);
+      const previous = highlights;
+      setHighlights((current) =>
+        current.map((item) => (item._id === id ? { ...item, color } : item)),
+      );
+      try {
+        const result = await updateHighlightAction(id, {
+          color,
+          articleId: article?._id,
+        });
+        if ("error" in result) {
+          setHighlights(previous);
+          setHighlightError(result.error);
+          return false;
+        }
+        setHighlights((current) =>
+          sortHighlights(
+            current.map((item) => (item._id === id ? result.highlight : item)),
+          ),
+        );
+        return true;
+      } catch (caught) {
+        setHighlights(previous);
+        setHighlightError(
+          caught instanceof Error
+            ? caught.message
+            : "Could not update highlight.",
+        );
+        return false;
+      } finally {
+        setHighlightBusy(false);
+      }
+    },
+    [article, highlights],
+  );
+
+  const handleDeleteHighlight = useCallback(
+    async (id: string): Promise<boolean> => {
+      setHighlightBusy(true);
+      setHighlightError(null);
+      const previous = highlights;
+      setHighlights((current) => current.filter((item) => item._id !== id));
+      try {
+        const result = await deleteHighlightAction(id, article?._id);
+        if ("error" in result) {
+          setHighlights(previous);
+          setHighlightError(result.error);
+          return false;
+        }
+        return true;
+      } catch (caught) {
+        setHighlights(previous);
+        setHighlightError(
+          caught instanceof Error
+            ? caught.message
+            : "Could not delete highlight.",
+        );
+        return false;
+      } finally {
+        setHighlightBusy(false);
+      }
+    },
+    [article, highlights],
+  );
+
+  const handleJumpToHighlight = useCallback((id: string) => {
+    setPanelOpen(false);
+    setJumpRequest((prev) => ({ id, seq: (prev?.seq ?? 0) + 1 }));
+  }, []);
+
   const panelTabs = useMemo(
     () => [
+      {
+        id: "highlights",
+        label: "Highlights",
+        content: (
+          <ReaderHighlightsPanel
+            highlights={highlights}
+            onJumpToHighlight={handleJumpToHighlight}
+            onUpdateColor={async (id, color) => {
+              await handleUpdateHighlightColor(id, color);
+            }}
+            onDelete={async (id) => {
+              await handleDeleteHighlight(id);
+            }}
+          />
+        ),
+      },
       {
         id: "appearance",
         label: "Appearance",
@@ -548,11 +1001,23 @@ export function ReaderView({
         ),
       },
     ],
-    [],
+    [
+      highlights,
+      handleJumpToHighlight,
+      handleUpdateHighlightColor,
+      handleDeleteHighlight,
+    ],
   );
 
   const mobileActions = useMemo<ReaderMobileAction[]>(
     () => [
+      {
+        id: "highlights",
+        label: "Highlights",
+        meta: highlights.length > 0 ? String(highlights.length) : undefined,
+        icon: <Highlighter className="size-3.5" strokeWidth={1.8} />,
+        onSelect: () => openPanel("highlights"),
+      },
       {
         id: "bookmark",
         label: "Bookmark",
@@ -581,56 +1046,14 @@ export function ReaderView({
         onSelect: () => openPanel("coreader"),
       },
     ],
-    [bookmarked, openPanel],
+    [bookmarked, highlights.length, openPanel],
   );
 
   const chromeOverride = useMemo<AppChromeOverride>(
     () => ({
-      minimalHeader: true,
-      leftExtras: <ReaderBackButton />,
-      rightExtras: (
-        <ChromePill>
-          <ChromeIconButton
-            aria-label="Bookmark article"
-            aria-pressed={bookmarked}
-            active={bookmarked}
-            onClick={() => setBookmarked((value) => !value)}
-          >
-            <Bookmark
-              className="size-3.5"
-              strokeWidth={1.8}
-              fill={bookmarked ? "currentColor" : "none"}
-            />
-          </ChromeIconButton>
-          <ChromeIconButton
-            aria-label="Ask Co-Reader"
-            aria-pressed={panelOpen && panelTab === "coreader"}
-            active={panelOpen && panelTab === "coreader"}
-            onClick={() =>
-              panelOpen && panelTab === "coreader"
-                ? setPanelOpen(false)
-                : openPanel("coreader")
-            }
-          >
-            <Sparkles className="size-3.5" strokeWidth={1.8} />
-          </ChromeIconButton>
-          <ChromeIconButton
-            aria-label="Toggle reading sidebar"
-            aria-expanded={panelOpen && panelTab === "appearance"}
-            active={panelOpen && panelTab === "appearance"}
-            onClick={() =>
-              panelOpen && panelTab === "appearance"
-                ? setPanelOpen(false)
-                : openPanel("appearance")
-            }
-          >
-            <PanelRight className="size-3.5" strokeWidth={1.8} />
-          </ChromeIconButton>
-        </ChromePill>
-      ),
       mobileActions,
     }),
-    [bookmarked, mobileActions, openPanel, panelOpen, panelTab],
+    [mobileActions],
   );
 
   useAppChromeOverride(chromeOverride);
@@ -649,6 +1072,14 @@ export function ReaderView({
         <ReaderArticle
           article={article}
           provenance={provenance}
+          highlights={highlights}
+          initialHighlightId={initialHighlightId}
+          jumpRequest={jumpRequest}
+          highlightBusy={highlightBusy}
+          highlightError={highlightError}
+          onCreateHighlight={handleCreateHighlight}
+          onUpdateHighlightColor={handleUpdateHighlightColor}
+          onDeleteHighlight={handleDeleteHighlight}
           onProgress={onProgress}
         />
       ) : (

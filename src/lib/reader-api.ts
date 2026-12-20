@@ -106,6 +106,30 @@ export type BriefProvenance = {
   }>;
 };
 
+export type HighlightColor = "yellow" | "blue" | "green" | "pink";
+
+export type ArticleHighlight = {
+  _id: string;
+  _creationTime: number;
+  userId?: string;
+  articleId: string;
+  quote: string;
+  prefix?: string;
+  suffix?: string;
+  startOffset: number;
+  endOffset: number;
+  color?: HighlightColor;
+  updatedAt: number;
+};
+
+export type SavedHighlight = ArticleHighlight & {
+  articleTitle: string;
+  articleUrl: string;
+  articleSource?: string;
+  articleAuthor?: string;
+  articleImageUrl?: string;
+};
+
 export async function readerApi<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(path, {
     ...init,

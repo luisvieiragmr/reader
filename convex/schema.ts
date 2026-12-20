@@ -252,4 +252,96 @@ export default defineSchema({
   })
     .index("by_user_and_tweetId", ["userId", "tweetId"])
     .index("by_user_and_syncedAt", ["userId", "syncedAt"]),
+
+  // Passage highlights and optional notes created while reading an article.
+  highlights: defineTable({
+    userId: v.string(),
+    articleId: v.id("articles"),
+    quote: v.string(),
+    prefix: v.optional(v.string()),
+    suffix: v.optional(v.string()),
+    startOffset: v.number(),
+    endOffset: v.number(),
+    color: v.optional(
+      v.union(
+        v.literal("yellow"),
+        v.literal("blue"),
+        v.literal("green"),
+        v.literal("pink"),
+      ),
+    ),
+    updatedAt: v.number(),
+  })
+    // eslint-disable-next-line @convex-dev/no-duplicate-indexes -- sorts all user highlights by _creationTime
+    .index("by_user", ["userId"])
+    .index("by_user_and_article", ["userId", "articleId"]),
+
+  // Weekly Friday magazine editions curated and illustrated per user.
+  magazineIssues: defineTable({
+    userId: v.string(),
+    issueNumber: v.number(),
+    weekKey: v.string(),
+    title: v.string(),
+    dateLabel: v.string(),
+    publishedAt: v.number(),
+    weekStart: v.number(),
+    weekEnd: v.number(),
+    status: v.union(
+      v.literal("planning"),
+      v.literal("writing"),
+      v.literal("illustrating"),
+      v.literal("ready"),
+      v.literal("failed"),
+    ),
+    artStyleSlug: v.string(),
+    artStyleName: v.string(),
+    artStylePrompt: v.string(),
+    coverInk: v.union(v.literal("light"), v.literal("dark")),
+    accentColor: v.string(),
+    coverPrompt: v.optional(v.string()),
+    coverStorageId: v.optional(v.id("_storage")),
+    coverAlt: v.optional(v.string()),
+    error: v.optional(v.string()),
+    artError: v.optional(v.string()),
+  })
+    .index("by_user_and_issueNumber", ["userId", "issueNumber"])
+    .index("by_user_and_weekKey", ["userId", "weekKey"]),
+
+  // Ordered editorial pieces inside a magazine issue.
+  magazinePieces: defineTable({
+    issueId: v.id("magazineIssues"),
+    userId: v.string(),
+    position: v.number(),
+    slug: v.string(),
+    kind: v.union(
+      v.literal("commissioned"),
+      v.literal("saved"),
+      v.literal("bookmark"),
+      v.literal("brief"),
+      v.literal("find"),
+      v.literal("marginalia"),
+    ),
+    articleId: v.optional(v.id("articles")),
+    title: v.string(),
+    byline: v.optional(v.string()),
+    sourceLabel: v.optional(v.string()),
+    sourceUrl: v.optional(v.string()),
+    bodyHtml: v.string(),
+    wordCount: v.number(),
+    artStorageId: v.optional(v.id("_storage")),
+    artPrompt: v.optional(v.string()),
+    artAlt: v.optional(v.string()),
+    highlights: v.optional(
+      v.array(
+        v.object({
+          quote: v.string(),
+          note: v.optional(v.string()),
+          articleTitle: v.string(),
+          source: v.optional(v.string()),
+        }),
+      ),
+    ),
+  })
+    .index("by_issue_and_position", ["issueId", "position"])
+    .index("by_user", ["userId"]),
 });

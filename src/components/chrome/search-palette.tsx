@@ -9,6 +9,7 @@ import type { SearchSource, SearchableItem } from "@astryxdesign/core/Typeahead/
 import {
   Bookmark,
   FileText,
+  Highlighter,
   Home,
   Palette,
   Plus,
@@ -37,7 +38,15 @@ type PaletteAction =
 type PaletteItemData = {
   group: string;
   subtitle?: string;
-  icon: "home" | "saved" | "settings" | "chat" | "plus" | "theme" | "article";
+  icon:
+    | "home"
+    | "saved"
+    | "highlights"
+    | "settings"
+    | "chat"
+    | "plus"
+    | "theme"
+    | "article";
   keywords?: string;
   action: PaletteAction;
 };
@@ -51,6 +60,8 @@ function PaletteIcon({ kind }: { kind: PaletteItemData["icon"] }) {
       return <Home className={cls} strokeWidth={1.75} />;
     case "saved":
       return <Bookmark className={cls} strokeWidth={1.75} />;
+    case "highlights":
+      return <Highlighter className={cls} strokeWidth={1.75} />;
     case "settings":
       return <Settings className={cls} strokeWidth={1.75} />;
     case "chat":
@@ -139,6 +150,16 @@ export function SearchPalette({
           icon: "saved",
           keywords: "saved queue bookmarks library",
           action: { kind: "navigate", href: "/saved" },
+        },
+      },
+      {
+        id: "nav:highlights",
+        label: "Highlights",
+        auxiliaryData: {
+          group: "Navigate",
+          icon: "highlights",
+          keywords: "highlights quotes passages saved",
+          action: { kind: "navigate", href: "/saved?tab=highlights" },
         },
       },
       {

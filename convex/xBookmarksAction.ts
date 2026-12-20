@@ -2,6 +2,7 @@
 
 import { ConvexError, v } from "convex/values";
 import { internal } from "./_generated/api";
+import type { Id } from "./_generated/dataModel";
 import type { ActionCtx } from "./_generated/server";
 import { action, env, internalAction } from "./_generated/server";
 import {
@@ -656,18 +657,26 @@ async function importQueuedBookmarks(
     return 0;
   }
 
-  const [{ extractArticle }, { fetchPublicArticle }, { toConvexArticle }] =
-    await Promise.all([
-      import("../src/lib/extract-article"),
-      import("../src/lib/fetch-public-article"),
-      import("../src/lib/materialize-finds"),
-    ]);
+  const [
+    { extractArticle },
+    { extractArticlesViaExa },
+    { fetchPublicArticle },
+    { toConvexArticle },
+  ] = await Promise.all([
+    import("../src/lib/extract-article"),
+    import("../src/lib/extract-article-exa"),
+    import("../src/lib/fetch-public-article"),
+    import("../src/lib/materialize-finds"),
+  ]);
 
   // Process oldest-first so newest bookmarks land at the top of Saved.
   const ordered = [...items].reverse();
-  const queue = ordered.map((item, index) => ({ item, index }));
-  const prepared: Array<{ tweetId: string; articles: XArticlePayload[] } | null> =
-    new Array(ordered.length).fill(null);
+  const plans = ordered.map(({ tweet, author, mediaList }) =>
+    buildBookmarkImportPlan(tweet, author, mediaList),
+  );
+  const queue = plans.map((plan, index) => ({ plan, index }));
+  const extractedByIndex: Array<XArticlePayload[]> = plans.map(() => []);
+  const failedExternalLinks: Array<{ index: number; url: string }> = [];
 
   const workerCount = Math.min(EXTRACTION_CONCURRENCY, queue.length);
 
@@ -675,46 +684,51 @@ async function importQueuedBookmarks(
     for (;;) {
       const next = queue.shift();
       if (!next) return;
-      const { tweet, author, mediaList } = next.item;
-      const plan = buildBookmarkImportPlan(tweet, author, mediaList);
-      const articles: XArticlePayload[] = [];
-
-      for (const externalUrl of plan.externalUrls) {
+      for (const externalUrl of next.plan.externalUrls) {
         try {
           const extracted = await extractArticle(externalUrl, fetchPublicArticle);
-          articles.push(toConvexArticle(extracted));
+          extractedByIndex[next.index].push(toConvexArticle(extracted));
         } catch (error) {
+          failedExternalLinks.push({ index: next.index, url: externalUrl });
           console.warn(
-            "Could not extract X bookmark link",
+            "Direct extraction failed for X bookmark link, will try Exa fallback",
             externalUrl,
             error instanceof Error ? error.message : "unknown error",
           );
         }
       }
-
-      if (articles.length === 0 || plan.shouldAlwaysSavePost) {
-        articles.push(plan.postArticle);
-      }
-
-      prepared[next.index] = {
-        tweetId: plan.tweetId,
-        articles,
-      };
     }
   }
 
   await Promise.all(Array.from({ length: workerCount }, () => worker()));
 
+  if (failedExternalLinks.length > 0 && env.EXA_API_KEY) {
+    const recovered = await extractArticlesViaExa(
+      failedExternalLinks.map((entry) => entry.url),
+      env.EXA_API_KEY,
+    );
+    for (const entry of failedExternalLinks) {
+      const article = recovered.get(entry.url);
+      if (article) {
+        extractedByIndex[entry.index].push(toConvexArticle(article));
+      }
+    }
+  }
+
   let totalAdded = 0;
   const syncedAt = Date.now();
-  for (const entry of prepared) {
-    if (!entry) continue;
+  for (let i = 0; i < plans.length; i += 1) {
+    const plan = plans[i];
+    const articles = extractedByIndex[i];
+    if (articles.length === 0 || plan.shouldAlwaysSavePost) {
+      articles.push(plan.postArticle);
+    }
     const result = await ctx.runMutation(
       internal.xBookmarks.saveImportedBookmark,
       {
         userId,
-        tweetId: entry.tweetId,
-        articles: entry.articles,
+        tweetId: plan.tweetId,
+        articles,
         syncedAt,
       },
     );
@@ -723,3 +737,124 @@ async function importQueuedBookmarks(
 
   return totalAdded;
 }
+
+const MARKDOWN_LINK_RE = /\[[^\]]*\]\((https?:\/\/[^)\s]+)\)/g;
+const NON_ARTICLE_EXT_RE =
+  /\.(?:jpe?g|png|gif|webp|avif|svg|bmp|ico|mp4|mov|webm|m4v|mp3|wav|ogg|m4a|zip|tar|gz|dmg|exe)(?:$|\?)/i;
+
+function firstExternalMarkdownUrl(bodyHtml: string): string | null {
+  for (const match of bodyHtml.matchAll(MARKDOWN_LINK_RE)) {
+    const raw = match[1];
+    try {
+      const parsed = new URL(raw);
+      if (
+        /^(?:(?:www|mobile|m|pic)\.)?(?:x|twitter)\.com$/i.test(
+          parsed.hostname,
+        ) ||
+        /^t\.co$/i.test(parsed.hostname) ||
+        NON_ARTICLE_EXT_RE.test(parsed.pathname)
+      ) {
+        continue;
+      }
+      parsed.hash = "";
+      return parsed.toString();
+    } catch {
+      continue;
+    }
+  }
+  return null;
+}
+
+type FallbackBookmarkCandidate = {
+  articleId: Id<"articles">;
+  userId: string;
+  url: string;
+  bodyHtml: string;
+  wordCount: number;
+};
+
+export const repairFallbackBookmarks = internalAction({
+  args: {},
+  returns: v.object({
+    checked: v.number(),
+    repaired: v.number(),
+  }),
+  handler: async (ctx) => {
+    const candidates: FallbackBookmarkCandidate[] = await ctx.runQuery(
+      internal.xBookmarks.listFallbackBookmarks,
+      {},
+    );
+    const targets = candidates
+      .map((item: FallbackBookmarkCandidate) => ({
+        ...item,
+        externalUrl: firstExternalMarkdownUrl(item.bodyHtml),
+      }))
+      .filter(
+        (
+          item,
+        ): item is FallbackBookmarkCandidate & { externalUrl: string } =>
+          item.externalUrl !== null,
+      );
+
+    if (targets.length === 0) {
+      return { checked: candidates.length, repaired: 0 };
+    }
+
+    const [
+      { extractArticle },
+      { extractArticlesViaExa },
+      { fetchPublicArticle },
+      { toConvexArticle },
+    ] = await Promise.all([
+      import("../src/lib/extract-article"),
+      import("../src/lib/extract-article-exa"),
+      import("../src/lib/fetch-public-article"),
+      import("../src/lib/materialize-finds"),
+    ]);
+
+    const extractedByUrl = new Map<string, XArticlePayload>();
+    const failedUrls: string[] = [];
+
+    for (const target of targets) {
+      if (extractedByUrl.has(target.externalUrl)) continue;
+      try {
+        const direct = await extractArticle(
+          target.externalUrl,
+          fetchPublicArticle,
+        );
+        extractedByUrl.set(target.externalUrl, toConvexArticle(direct));
+      } catch {
+        failedUrls.push(target.externalUrl);
+      }
+    }
+
+    if (failedUrls.length > 0 && env.EXA_API_KEY) {
+      const recovered = await extractArticlesViaExa(
+        failedUrls,
+        env.EXA_API_KEY,
+      );
+      for (const [url, article] of recovered.entries()) {
+        extractedByUrl.set(url, toConvexArticle(article));
+      }
+    }
+
+    let repaired = 0;
+    for (const target of targets) {
+      const article = extractedByUrl.get(target.externalUrl);
+      if (!article) continue;
+      const ok: boolean = await ctx.runMutation(
+        internal.xBookmarks.replaceFallbackBookmark,
+        {
+          articleId: target.articleId,
+          userId: target.userId,
+          article,
+        },
+      );
+      if (ok) {
+        repaired += 1;
+      }
+    }
+
+    return { checked: targets.length, repaired };
+  },
+});

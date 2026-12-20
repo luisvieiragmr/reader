@@ -2,6 +2,7 @@ import { api } from "../../../../../convex/_generated/api";
 import { HttpError } from "@/lib/convex-request";
 import { ArticleSizeError } from "@/lib/article-document";
 import { extractArticle } from "@/lib/extract-article";
+import { extractArticleViaExa } from "@/lib/extract-article-exa";
 import { fetchPublicArticle, publicArticleUrl } from "@/lib/fetch-public-article";
 import { extractCapturedXArticle, MAX_SAFARI_ARTICLE_REQUEST_BYTES, OPEN_X_ARTICLE } from "@/lib/captured-x-article";
 import { isXUrl } from "../../../../../shared/x-article-url";
@@ -41,8 +42,13 @@ export async function POST(request: Request) {
     }
     const article = isXUrl(url)
       ? extractCapturedXArticle(body.capture, url.href)
-      : await extractArticle(url.href, fetchPublicArticle).catch((error: unknown) => {
+      : await extractArticle(url.href, fetchPublicArticle).catch(async (error: unknown) => {
         if (error instanceof ArticleSizeError) throw new HttpError(error.message, 413);
+        const exaApiKey = process.env.EXA_API_KEY;
+        if (exaApiKey) {
+          const recovered = await extractArticleViaExa(url.href, exaApiKey);
+          if (recovered) return recovered;
+        }
         throw new HttpError("Reader could not extract this article. Try again.", 422);
       });
     const id = await convex.mutation(api.safari.finishSave, { ...credentials, article });

@@ -17,6 +17,7 @@ import { UserButton } from "@clerk/nextjs";
 import { VStack } from "@astryxdesign/core/Stack";
 import {
   Bookmark,
+  BookOpen,
   Home,
   MoreHorizontal,
   Plus,
@@ -204,6 +205,7 @@ export function AppChrome({
   const { cycleTheme, theme } = useAppearance();
   const isReaderRoute = pathname.startsWith("/read/");
   const onHome = pathname === "/" || isReaderRoute;
+  const onMagazine = pathname.startsWith("/magazine");
   const onSaved = pathname === "/saved" || pathname.startsWith("/briefs");
   const onSettings =
     pathname.startsWith("/settings") || pathname.startsWith("/extension");
@@ -233,13 +235,10 @@ export function AppChrome({
 
   const override = slot?.override;
   const hidden = override?.hidden ?? false;
-  const minimalHeader =
-    override?.minimalHeader ?? (minimalHeaderProp || isReaderRoute);
+  const minimalHeader = override?.minimalHeader ?? minimalHeaderProp;
   const showBottomNav = override?.showBottomNav ?? showBottomNavProp;
   const leftExtras =
-    override?.leftExtras !== undefined
-      ? override.leftExtras
-      : leftExtrasProp ?? (isReaderRoute ? <ReaderBackButton /> : null);
+    override?.leftExtras !== undefined ? override.leftExtras : leftExtrasProp;
   const rightExtras =
     override?.rightExtras !== undefined
       ? override.rightExtras
@@ -335,7 +334,10 @@ export function AppChrome({
                   ) : null}
 
                   {hasMobileMenu ? (
-                    <div className="relative md:hidden" ref={moreRef}>
+                    <div
+                      className={cn("relative", rightExtras && "md:hidden")}
+                      ref={moreRef}
+                    >
                       <ChromeCircleButton
                         ref={moreBtnRef}
                         aria-label="More reader actions"
@@ -404,22 +406,24 @@ export function AppChrome({
                               {THEME_LABELS[theme]}
                             </span>
                           </button>
-                          <button
-                            type="button"
-                            role="menuitem"
-                            className="queue-focus flex w-full items-center justify-between gap-2 rounded-[10px] px-2.5 py-2 text-left text-[12.5px] text-foreground transition-colors hover:bg-muted"
-                            onClick={() => {
-                              setMoreOpenPath(null);
-                              setComposerOpenPath(pathname);
-                            }}
-                          >
-                            <span className="inline-flex items-center gap-2.5 text-muted-foreground">
-                              <Plus className="size-3.5" strokeWidth={1.9} />
-                              <span className="text-foreground">
-                                Save a URL
+                          {minimalHeader ? (
+                            <button
+                              type="button"
+                              role="menuitem"
+                              className="queue-focus flex w-full items-center justify-between gap-2 rounded-[10px] px-2.5 py-2 text-left text-[12.5px] text-foreground transition-colors hover:bg-muted"
+                              onClick={() => {
+                                setMoreOpenPath(null);
+                                setComposerOpenPath(pathname);
+                              }}
+                            >
+                              <span className="inline-flex items-center gap-2.5 text-muted-foreground">
+                                <Plus className="size-3.5" strokeWidth={1.9} />
+                                <span className="text-foreground">
+                                  Save a URL
+                                </span>
                               </span>
-                            </span>
-                          </button>
+                            </button>
+                          ) : null}
                         </VStack>
                       ) : null}
                     </div>
@@ -427,12 +431,7 @@ export function AppChrome({
 
                   <div
                     className={
-                      minimalHeader
-                        ? "hidden"
-                        : cn(
-                            "flex items-center gap-2",
-                            hasMobileMenu && "hidden md:flex",
-                          )
+                      minimalHeader ? "hidden" : "flex items-center gap-2"
                     }
                   >
                     <ChromeCircleButton
@@ -497,6 +496,18 @@ export function AppChrome({
                       className="size-[18px]"
                       strokeWidth={1.8}
                       fill={onSaved ? "currentColor" : "none"}
+                    />
+                  }
+                />
+                <BottomTab
+                  href="/magazine"
+                  label="Magazine"
+                  active={onMagazine}
+                  icon={
+                    <BookOpen
+                      className="size-[18px]"
+                      strokeWidth={1.8}
+                      fill={onMagazine ? "currentColor" : "none"}
                     />
                   }
                 />

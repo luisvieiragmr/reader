@@ -187,7 +187,7 @@ export function ReaderSidePanel({
         gap={4}
         padding={4}
         aria-label="Reading sidebar"
-        className="fixed inset-y-0 right-0 z-40 w-72 max-w-full overflow-y-auto border-l border-border bg-muted shadow-lg"
+        className="fixed inset-y-0 right-0 z-40 w-80 max-w-full overflow-y-auto border-l border-border bg-muted shadow-lg"
       >
         <HStack gap={2} hAlign="between" vAlign="center" className="w-full">
           {tabs.length > 1 ? (

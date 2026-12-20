@@ -16,26 +16,35 @@ import { AddUrlForm } from "@/components/add-url-form";
 import { ArticleRow } from "@/components/article-row";
 import { PageFrame } from "@/components/chrome/primitives";
 import { SavedArticleRow } from "@/components/saved-article-row";
-import type { ArticleSummary, BriefSummary } from "@/lib/reader-api";
+import { SavedHighlightsSection } from "@/components/saved-highlights-section";
+import type {
+  ArticleSummary,
+  BriefSummary,
+  SavedHighlight,
+} from "@/lib/reader-api";
 import { briefFormatLabel } from "../../shared/research-subject";
 import { hostOf } from "../../shared/text-clean";
 
-type SavedTab = "saved" | "briefs" | "bookmarks";
+export type SavedTab = "saved" | "highlights" | "briefs" | "bookmarks";
 
 export function QueueView({
   articles,
+  highlights = [],
   briefs = [],
   bookmarks = [],
   xConnected = false,
+  initialTab = "saved",
   loadError = null,
 }: {
   articles: ArticleSummary[];
+  highlights?: SavedHighlight[];
   briefs?: BriefSummary[];
   bookmarks?: ArticleSummary[];
   xConnected?: boolean;
+  initialTab?: SavedTab;
   loadError?: string | null;
 }) {
-  const [tab, setTab] = useState<SavedTab>("saved");
+  const [tab, setTab] = useState<SavedTab>(initialTab);
   const [addingUrl, setAddingUrl] = useState(false);
 
   return (
@@ -52,6 +61,7 @@ export function QueueView({
             onChange={(value) => setTab(value as SavedTab)}
           >
             <SegmentedControlItem value="saved" label="Saved" />
+            <SegmentedControlItem value="highlights" label="Highlights" />
             <SegmentedControlItem value="briefs" label="Briefs" />
             <SegmentedControlItem value="bookmarks" label="Bookmarks" />
           </SegmentedControl>
@@ -100,6 +110,12 @@ export function QueueView({
               ))}
             </VStack>
           )
+        ) : tab === "highlights" ? (
+          <SavedHighlightsSection
+            initialHighlights={highlights}
+            hasSavedArticles={articles.length > 0}
+            onSwitchToSaved={() => setTab("saved")}
+          />
         ) : tab === "briefs" ? (
           briefs.length === 0 ? (
             <VStack gap={6} paddingBlock={8} hAlign="center" className="w-full">

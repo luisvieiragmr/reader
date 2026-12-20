@@ -2,10 +2,16 @@
 
 import { revalidatePath } from "next/cache";
 import { readerErrorMessage } from "@/lib/convex-request";
-import type { Preferences } from "@/lib/reader-api";
+import type {
+  ArticleHighlight,
+  HighlightColor,
+  Preferences,
+} from "@/lib/reader-api";
 import {
   collectSearch,
+  createHighlight,
   createPreferences,
+  deleteHighlight,
   disconnectXAccount,
   dismissFind,
   muteLearnedInterest,
@@ -19,7 +25,9 @@ import {
   setXSyncEnabled,
   syncXBookmarks,
   unmuteLearnedInterest,
+  updateHighlight,
   updatePreferences,
+  type CreateHighlightInput,
 } from "@/lib/reader-server";
 
 export async function savePreferencesAction(input: {
@@ -243,6 +251,71 @@ export async function disconnectXAction(): Promise<
   } catch (error) {
     return {
       error: readerErrorMessage(error, "Could not disconnect X account."),
+    };
+  }
+}
+
+export async function createHighlightAction(
+  input: CreateHighlightInput,
+): Promise<{ highlight: ArticleHighlight } | { error: string }> {
+  const viewer = await openViewer();
+  if (viewer.status !== "ready") {
+    return { error: "Not authenticated" };
+  }
+  try {
+    const highlight = await createHighlight(viewer.convex, input);
+    revalidatePath("/saved");
+    revalidatePath(`/read/${input.articleId}`);
+    return { highlight };
+  } catch (error) {
+    return {
+      error: readerErrorMessage(error, "Could not save highlight."),
+    };
+  }
+}
+
+export async function updateHighlightAction(
+  id: string,
+  input: { color: HighlightColor; articleId?: string },
+): Promise<{ highlight: ArticleHighlight } | { error: string }> {
+  const viewer = await openViewer();
+  if (viewer.status !== "ready") {
+    return { error: "Not authenticated" };
+  }
+  try {
+    const highlight = await updateHighlight(viewer.convex, id, {
+      color: input.color,
+    });
+    revalidatePath("/saved");
+    if (input.articleId) {
+      revalidatePath(`/read/${input.articleId}`);
+    }
+    return { highlight };
+  } catch (error) {
+    return {
+      error: readerErrorMessage(error, "Could not update highlight."),
+    };
+  }
+}
+
+export async function deleteHighlightAction(
+  id: string,
+  articleId?: string,
+): Promise<{ ok: true } | { error: string }> {
+  const viewer = await openViewer();
+  if (viewer.status !== "ready") {
+    return { error: "Not authenticated" };
+  }
+  try {
+    await deleteHighlight(viewer.convex, id);
+    revalidatePath("/saved");
+    if (articleId) {
+      revalidatePath(`/read/${articleId}`);
+    }
+    return { ok: true };
+  } catch (error) {
+    return {
+      error: readerErrorMessage(error, "Could not delete highlight."),
     };
   }
 }

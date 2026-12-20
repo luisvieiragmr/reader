@@ -5,10 +5,15 @@ import { LoginSurface } from "@/components/login-surface";
 import { ReaderSkeleton } from "@/components/page-skeletons";
 import { ReaderView } from "@/components/reader-view";
 import { readerErrorMessage } from "@/lib/convex-request";
-import type { ArticleDetail, BriefProvenance } from "@/lib/reader-api";
+import type {
+  ArticleDetail,
+  ArticleHighlight,
+  BriefProvenance,
+} from "@/lib/reader-api";
 import {
   openViewer,
   readArticle,
+  readArticleHighlights,
   readBriefProvenance,
 } from "@/lib/reader-server";
 
@@ -16,8 +21,13 @@ export const maxDuration = 60;
 
 async function ReadContent({
   params,
-}: Pick<PageProps<"/read/[id]">, "params">) {
-  const { id } = await params;
+  searchParams,
+}: Pick<PageProps<"/read/[id]">, "params" | "searchParams">) {
+  const [{ id }, resolvedSearch] = await Promise.all([params, searchParams]);
+  const initialHighlightId =
+    typeof resolvedSearch.highlight === "string"
+      ? resolvedSearch.highlight
+      : undefined;
   const viewer = await openViewer();
   if (viewer.status === "signed-out") {
     return (
@@ -32,9 +42,15 @@ async function ReadContent({
 
   let article: ArticleDetail | null = null;
   let provenance: BriefProvenance | null = null;
+  let highlights: ArticleHighlight[] = [];
   let loadError: string | null = null;
   try {
-    article = await readArticle(viewer.convex, id);
+    const [loadedArticle, loadedHighlights] = await Promise.all([
+      readArticle(viewer.convex, id),
+      readArticleHighlights(viewer.convex, id).catch(() => []),
+    ]);
+    article = loadedArticle;
+    highlights = loadedHighlights;
     provenance =
       article?.origin === "brief"
         ? await readBriefProvenance(viewer.convex, article._id).catch(
@@ -49,6 +65,8 @@ async function ReadContent({
     <ReaderView
       article={article}
       provenance={provenance}
+      initialHighlights={highlights}
+      initialHighlightId={initialHighlightId}
       loadError={loadError}
     />
   );
@@ -57,7 +75,7 @@ async function ReadContent({
 export default function ReadPage(props: PageProps<"/read/[id]">) {
   return (
     <Suspense fallback={<ReaderSkeleton />}>
-      <ReadContent params={props.params} />
+      <ReadContent params={props.params} searchParams={props.searchParams} />
     </Suspense>
   );
 }

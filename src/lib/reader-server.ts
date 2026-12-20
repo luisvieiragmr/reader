@@ -1,7 +1,9 @@
 import type { ConvexHttpClient } from "convex/browser";
 import type { Id } from "../../convex/_generated/dataModel";
 import { api } from "../../convex/_generated/api";
+import { ArticleSizeError } from "@/lib/article-document";
 import { extractArticle } from "@/lib/extract-article";
+import { extractArticleViaExa } from "@/lib/extract-article-exa";
 import { materializeFinds } from "@/lib/materialize-finds";
 import {
   convexForViewer,
@@ -9,12 +11,15 @@ import {
 } from "@/lib/convex-request";
 import type {
   ArticleDetail,
+  ArticleHighlight,
   ArticleSummary,
   BriefProvenance,
   BriefSummary,
   FindSummary,
+  HighlightColor,
   LearnedInterestsSnapshot,
   Preferences,
+  SavedHighlight,
   XConnectionStatus,
 } from "@/lib/reader-api";
 import type { SourceFetchUpdate } from "../../shared/feed-discovery";
@@ -242,6 +247,76 @@ export async function readBookmarks(
   return await convex.query(api.articles.listBookmarks, {});
 }
 
+export async function readHighlights(
+  convex: ConvexHttpClient,
+  limit?: number,
+): Promise<SavedHighlight[]> {
+  return await convex.query(api.highlights.list, limit ? { limit } : {});
+}
+
+export async function readArticleHighlights(
+  convex: ConvexHttpClient,
+  articleId: string,
+): Promise<ArticleHighlight[]> {
+  return await convex.query(api.highlights.listByArticle, {
+    articleId: articleId as Id<"articles">,
+  });
+}
+
+export type CreateHighlightInput = {
+  articleId: string;
+  quote: string;
+  prefix?: string;
+  suffix?: string;
+  startOffset: number;
+  endOffset: number;
+  color?: HighlightColor;
+};
+
+export async function createHighlight(
+  convex: ConvexHttpClient,
+  input: CreateHighlightInput,
+): Promise<ArticleHighlight> {
+  if (!input.articleId.trim()) {
+    throw new HttpError("Invalid article.", 400);
+  }
+  return await convex.mutation(api.highlights.create, {
+    articleId: input.articleId as Id<"articles">,
+    quote: input.quote,
+    ...(input.prefix ? { prefix: input.prefix } : {}),
+    ...(input.suffix ? { suffix: input.suffix } : {}),
+    startOffset: input.startOffset,
+    endOffset: input.endOffset,
+    ...(input.color ? { color: input.color } : {}),
+  });
+}
+
+export async function updateHighlight(
+  convex: ConvexHttpClient,
+  id: string,
+  input: { color: HighlightColor },
+): Promise<ArticleHighlight> {
+  if (!id.trim()) {
+    throw new HttpError("Invalid highlight.", 400);
+  }
+  return await convex.mutation(api.highlights.update, {
+    id: id as Id<"highlights">,
+    color: input.color,
+  });
+}
+
+export async function deleteHighlight(
+  convex: ConvexHttpClient,
+  id: string,
+): Promise<void> {
+  if (!id.trim()) {
+    throw new HttpError("Invalid highlight.", 400);
+  }
+  await convex.mutation(api.highlights.remove, {
+    id: id as Id<"highlights">,
+  });
+}
+
 export async function readLatestBrief(
   convex: ConvexHttpClient,
 ): Promise<ArticleSummary | null> {
@@ -391,6 +466,24 @@ function directArticle(body: Record<string, unknown>) {
   };
 }
 
+async function extractWithExaFallback(url: string) {
+  try {
+    return await extractArticle(url);
+  } catch (error) {
+    if (error instanceof ArticleSizeError) {
+      throw error;
+    }
+    const exaApiKey = process.env.EXA_API_KEY;
+    if (exaApiKey) {
+      const recovered = await extractArticleViaExa(url, exaApiKey);
+      if (recovered) {
+        return recovered;
+      }
+    }
+    throw error;
+  }
+}
+
 export async function saveSubmittedArticle(
   convex: ConvexHttpClient,
   body: unknown,
@@ -401,7 +494,10 @@ export async function saveSubmittedArticle(
   const record = body as Record<string, unknown>;
   const direct = directArticle(record);
   const article =
-    direct ?? (typeof record.url === "string" ? await extractArticle(record.url) : null);
+    direct ??
+    (typeof record.url === "string"
+      ? await extractWithExaFallback(record.url)
+      : null);
   if (!article) {
     throw new HttpError("Send a URL or an article to save.", 400);
   }

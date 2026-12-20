@@ -459,3 +459,88 @@ export const backfillBookmarkOrigins = internalMutation({
     return updated;
   },
 });
+
+export const listFallbackBookmarks = internalQuery({
+  args: {},
+  returns: v.array(
+    v.object({
+      articleId: v.id("articles"),
+      userId: v.string(),
+      url: v.string(),
+      bodyHtml: v.string(),
+      wordCount: v.number(),
+    }),
+  ),
+  handler: async (ctx) => {
+    const connections = await ctx.db.query("xConnections").take(50);
+    const candidates: Array<{
+      articleId: Id<"articles">;
+      userId: string;
+      url: string;
+      bodyHtml: string;
+      wordCount: number;
+    }> = [];
+
+    for (const conn of connections) {
+      const rows = await ctx.db
+        .query("articles")
+        .withIndex("by_user_and_origin", (q) =>
+          q.eq("userId", conn.userId).eq("origin", "bookmark"),
+        )
+        .order("desc")
+        .take(200);
+      for (const row of rows) {
+        if (row.source === "x.com" && row.wordCount <= 80) {
+          candidates.push({
+            articleId: row._id,
+            userId: conn.userId,
+            url: row.url,
+            bodyHtml: row.bodyHtml,
+            wordCount: row.wordCount,
+          });
+        }
+      }
+    }
+    return candidates;
+  },
+});
+
+export const replaceFallbackBookmark = internalMutation({
+  args: {
+    articleId: v.id("articles"),
+    userId: v.string(),
+    article: v.object(saveFields),
+  },
+  returns: v.boolean(),
+  handler: async (ctx, args) => {
+    const stub = await ctx.db.get("articles", args.articleId);
+    if (!stub || stub.userId !== args.userId) {
+      return false;
+    }
+
+    const existingWithUrl = await ctx.db
+      .query("articles")
+      .withIndex("by_user_and_url", (q) =>
+        q.eq("userId", args.userId).eq("url", args.article.url),
+      )
+      .unique();
+
+    if (existingWithUrl && existingWithUrl._id !== stub._id) {
+      await ctx.db.delete("articles", stub._id);
+      return true;
+    }
+
+    await ctx.db.patch("articles", stub._id, {
+      url: args.article.url,
+      title: args.article.title,
+      author: args.article.author,
+      source: args.article.source,
+      publishedAt: args.article.publishedAt,
+      excerpt: args.article.excerpt,
+      imageUrl: args.article.imageUrl,
+      bodyHtml: args.article.bodyHtml,
+      wordCount: args.article.wordCount,
+    });
+    return true;
+  },
+});

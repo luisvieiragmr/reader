@@ -32,6 +32,8 @@ type Env = {
   readonly CONVEX_SITE_URL: string;
   readonly CLERK_JWT_ISSUER_DOMAIN: string;
   readonly EXA_API_KEY: string;
+  readonly GEMINI_API_KEY: string | undefined;
+  readonly GEMINI_IMAGE_MODEL: string | undefined;
   readonly MCP_RESOURCE_URL: string | undefined;
   readonly OPENAI_API_KEY: string | undefined;
   readonly SAFARI_EXTENSION_SECRET: string | undefined;
