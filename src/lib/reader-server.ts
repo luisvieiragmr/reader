@@ -589,27 +589,33 @@ async function searchAndStore(convex: ConvexHttpClient): Promise<number> {
     convex.query(api.finds.hostAffinity, {}),
     convex.query(api.finds.pending, {}),
   ]);
+  const filteredKnownUrls = excludePendingUrls(knownUrls, pending);
   const result = await searchFindsDetailed({
     apiKey,
     ...(openaiApiKey ? { openaiApiKey } : {}),
     topics: discovery.topics,
+    ...(discovery.adjacentTopics && discovery.adjacentTopics.length > 0
+      ? { adjacentTopics: discovery.adjacentTopics }
+      : {}),
     ...(discovery.mutedTopics.length > 0
       ? { mutedTopics: discovery.mutedTopics }
       : {}),
     sources: discovery.sources,
     hostAffinity,
+    knownUrls: filteredKnownUrls,
   });
   if (result.sourceUpdates.length > 0) {
     await convex.mutation(api.settings.recordSourceStatus, {
       updates: toSourceStatusUpdates(result.sourceUpdates),
     });
   }
-  const filteredKnownUrls = excludePendingUrls(knownUrls, pending);
   return await materializeFinds(
     [
       ...result.articles.map((article) => ({
         url: article.url,
         score: article.score,
+        ...(article.discoveryKind ? { discoveryKind: article.discoveryKind } : {}),
+        ...(article.discoveryNote ? { discoveryNote: article.discoveryNote } : {}),
       })),
       ...pending.map((url) => ({ url })),
     ],

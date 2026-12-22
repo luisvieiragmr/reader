@@ -28,7 +28,10 @@ export type LearnedInterest = {
   key: string;
   label: string;
   sourceUrl?: string;
-  status: "candidate" | "active" | "muted";
+  feedUrl?: string;
+  origin?: "reading" | "adjacent";
+  rationale?: string;
+  status: "candidate" | "suggested" | "active" | "muted";
   score: number;
   evidenceCount: number;
   distinctDays: number;
@@ -38,6 +41,8 @@ export type LearnedInterest = {
 export type LearnedInterestsSnapshot = {
   topics: LearnedInterest[];
   sources: LearnedInterest[];
+  suggestedTopics: LearnedInterest[];
+  suggestedSources: LearnedInterest[];
   muted: LearnedInterest[];
 };
 
@@ -89,6 +94,8 @@ export type FindSummary = {
   imageUrl?: string;
   articleId?: string;
   score?: number;
+  discoveryKind?: "core" | "adjacent";
+  discoveryNote?: string;
   status: "new" | "saved" | "dismissed";
 };
 

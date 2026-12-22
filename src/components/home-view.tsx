@@ -180,6 +180,10 @@ function buildMixedFeed({
         (article) =>
           article.url === find.url || article._id === find.articleId,
       );
+    const findSourceLabel =
+      find.discoveryKind === "adjacent"
+        ? `${find.host} · ${find.discoveryNote || "Adjacent"}`
+        : find.host;
     items.push({
       key: `find:${find._id}`,
       findId: find._id,
@@ -189,7 +193,7 @@ function buildMixedFeed({
         href: find.articleId ? `/read/${find.articleId}` : find.url,
         url: find.url,
         saved: isSaved,
-        source: find.host,
+        source: findSourceLabel,
         host: find.host,
         imageUrl: find.imageUrl,
         excerpt: find.excerpt,

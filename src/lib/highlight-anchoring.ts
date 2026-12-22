@@ -257,14 +257,22 @@ export function resolveHighlightRange(
     cursor = idx + 1;
   }
 
-  // Fallback: match with flexible whitespace runs if formatting shifted.
+  // Fallback: match with flexible whitespace runs if formatting shifted
+  // (including zero-width breaks where sentence boundaries became new paragraphs).
   if (candidates.length === 0) {
     const tokens = anchor.quote.trim().split(/\s+/).filter(Boolean);
     if (tokens.length > 0) {
-      const escaped = tokens
-        .map((token) => token.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
-        .join("\\s+");
-      const regex = new RegExp(escaped, "g");
+      let pattern = "";
+      for (let i = 0; i < tokens.length; i += 1) {
+        const token = tokens[i]!;
+        const escaped = token.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        if (i > 0) {
+          const prev = tokens[i - 1]!;
+          pattern += /[.!?]["'”’)\]]*$/.test(prev) ? "\\s*" : "\\s+";
+        }
+        pattern += escaped;
+      }
+      const regex = new RegExp(pattern, "g");
       let match = regex.exec(fullText);
       while (match) {
         candidates.push({

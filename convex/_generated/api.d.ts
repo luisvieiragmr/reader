@@ -9,6 +9,7 @@
  */
 
 import type * as activity from "../activity.js";
+import type * as adjacentAction from "../adjacentAction.js";
 import type * as articles from "../articles.js";
 import type * as collect from "../collect.js";
 import type * as crons from "../crons.js";
@@ -36,6 +37,7 @@ import type {
 
 declare const fullApi: ApiFromModules<{
   activity: typeof activity;
+  adjacentAction: typeof adjacentAction;
   articles: typeof articles;
   collect: typeof collect;
   crons: typeof crons;

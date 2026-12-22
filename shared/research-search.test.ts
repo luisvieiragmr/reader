@@ -25,7 +25,9 @@ test("buildResearchQueryConfig preserves clean base SYSTEM_PROMPT and objective 
   expect(config.query).toBe("AI agent tool failure recovery");
   expect(config.systemPrompt).toBe(SYSTEM_PROMPT);
   expect(config.systemPrompt).toContain("Five to eight sections");
+  expect(config.systemPrompt).toContain("logical paragraphs");
   expect(config.systemPrompt).toContain("No preamble.");
+  expect(config.paragraphGuidance).toContain("Three to five logical paragraphs");
   expect(config.objective).toContain('"AI agent tool failure recovery"');
   expect(config.objective).not.toContain("ALREADY read");
 });
@@ -109,7 +111,10 @@ test("writeResearchArticle passes deep search config without excludeDomains and 
         sections: [
           {
             heading: "Why naive retries break",
-            text: "Primary benchmarks show cascading loops [ACM](https://dl.acm.org/doi/10.1145/123).",
+            paragraphs: [
+              "Primary benchmarks show cascading loops [ACM](https://dl.acm.org/doi/10.1145/123).",
+              "Circuit breakers isolate failing tools before context windows fill.",
+            ],
           },
         ],
       },
@@ -148,9 +153,19 @@ test("writeResearchArticle passes deep search config without excludeDomains and 
   expect(options.objective).toContain("https://github.com/laravel/ai-sdk");
   expect(options.systemPrompt).toContain("Laravel AI SDK 1.4");
   expect(options.systemPrompt).toContain("AI agent sandboxes");
+  expect(options.outputSchema.properties.sections.items.required).toEqual([
+    "heading",
+    "paragraphs",
+  ]);
+  expect(
+    options.outputSchema.properties.sections.items.properties.paragraphs.type,
+  ).toBe("array");
 
   expect(article.title).toBe(
     "Beyond Retries: How Agent Frameworks Handle Tool Failure",
+  );
+  expect(article.body).toContain(
+    "Primary benchmarks show cascading loops [ACM](https://dl.acm.org/doi/10.1145/123).\n\nCircuit breakers isolate failing tools before context windows fill.",
   );
   expect(article.body).toContain(
     "- [ACM Agent Reliability Study](https://dl.acm.org/doi/10.1145/123)",
@@ -200,5 +215,6 @@ test("buildResearchQueryConfig adapts systemPrompt, sectionGuidance, and objecti
   expect(fieldNote.format).toBe("field_note");
   expect(fieldNote.systemPrompt).toContain("field note");
   expect(fieldNote.sectionGuidance).toContain("Three to four concise sections");
+  expect(fieldNote.paragraphGuidance).toContain("Two to three concise, logical paragraphs");
   expect(fieldNote.objective).toContain("intersection");
 });

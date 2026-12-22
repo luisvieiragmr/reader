@@ -49,6 +49,7 @@ export default defineSchema({
     briefsEnabled: v.optional(v.boolean()),
     autoLearnEnabled: v.optional(v.boolean()),
     nextRunAt: v.union(v.number(), v.null()),
+    lastAdjacentAt: v.optional(v.number()),
     // Legacy prod field; new writes omit it.
     cadence: v.optional(v.string()),
   }).index("by_user", ["userId"]),
@@ -84,6 +85,10 @@ export default defineSchema({
     imageUrl: v.optional(v.string()),
     articleId: v.optional(v.id("articles")),
     score: v.optional(v.number()),
+    discoveryKind: v.optional(
+      v.union(v.literal("core"), v.literal("adjacent")),
+    ),
+    discoveryNote: v.optional(v.string()),
     status: v.union(
       v.literal("new"),
       v.literal("saved"),
@@ -189,8 +194,14 @@ export default defineSchema({
     key: v.string(),
     label: v.string(),
     sourceUrl: v.optional(v.string()),
+    feedUrl: v.optional(v.string()),
+    origin: v.optional(
+      v.union(v.literal("reading"), v.literal("adjacent")),
+    ),
+    rationale: v.optional(v.string()),
     status: v.union(
       v.literal("candidate"),
+      v.literal("suggested"),
       v.literal("active"),
       v.literal("muted"),
     ),

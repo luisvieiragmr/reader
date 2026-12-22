@@ -203,7 +203,12 @@ function MagazinePieceView({
       ) : (
         <section className="mag-column">
           <section className="article-body mag-prose">
-            <ArticleMarkdown body={piece.bodyHtml} />
+            <ArticleMarkdown
+              body={piece.bodyHtml}
+              formatBrief={
+                piece.kind === "brief" || piece.kind === "commissioned"
+              }
+            />
           </section>
         </section>
       )}

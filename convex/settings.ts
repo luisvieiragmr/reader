@@ -32,6 +32,7 @@ const sourceLink = v.object({
   lastFetchedAt: v.optional(v.number()),
   lastError: v.optional(v.string()),
   itemCount: v.optional(v.number()),
+  learned: v.optional(v.boolean()),
 });
 
 type SourceLinkSnapshot = {
@@ -42,6 +43,7 @@ type SourceLinkSnapshot = {
   lastFetchedAt?: number;
   lastError?: string;
   itemCount?: number;
+  learned?: boolean;
 };
 
 const settingsSnapshot = v.object({
@@ -270,6 +272,7 @@ function mergeEffectiveDiscovery(args: {
   manualSources: SourceLinkSnapshot[];
   learnedTopics: string[];
   learnedSources: SourceLink[];
+  adjacentTopics?: Array<{ label: string; rationale?: string }>;
   mutedTopics: string[];
   mutedSourceHosts: string[];
 }) {
@@ -302,11 +305,17 @@ function mergeEffectiveDiscovery(args: {
     }
     seenUrls.add(source.url);
     seenHosts.add(host);
-    sources.push(source);
+    sources.push({ ...source, learned: true });
   }
+
+  const adjacentTopics = (args.adjacentTopics ?? []).filter((entry) => {
+    const key = entry.label.trim().toLowerCase();
+    return Boolean(key) && !seenTopics.has(key);
+  });
 
   return {
     topics,
+    adjacentTopics,
     mutedTopics: args.mutedTopics,
     sources,
   };
@@ -478,9 +487,15 @@ export const noteSearchFailure = mutation({
   },
 });
 
+const adjacentTopicItem = v.object({
+  label: v.string(),
+  rationale: v.optional(v.string()),
+});
+
 const collectTarget = v.object({
   userId: v.string(),
   topics: v.array(v.string()),
+  adjacentTopics: v.array(adjacentTopicItem),
   mutedTopics: v.array(v.string()),
   sources: v.array(sourceLink),
 });
@@ -489,6 +504,7 @@ export const discoveryConfig = query({
   args: {},
   returns: v.object({
     topics: v.array(v.string()),
+    adjacentTopics: v.array(adjacentTopicItem),
     mutedTopics: v.array(v.string()),
     sources: v.array(sourceLink),
   }),
@@ -504,6 +520,7 @@ export const discoveryConfig = query({
       manualSources: sources.map(toLink),
       learnedTopics: learned.topics,
       learnedSources: learned.sources,
+      adjacentTopics: learned.adjacentTopics,
       mutedTopics: learned.mutedTopics,
       mutedSourceHosts: learned.mutedSourceHosts,
     });
@@ -533,6 +550,7 @@ export const forCollect = internalQuery({
       manualSources: sources.map(toLink),
       learnedTopics: learned.topics,
       learnedSources: learned.sources,
+      adjacentTopics: learned.adjacentTopics,
       mutedTopics: learned.mutedTopics,
       mutedSourceHosts: learned.mutedSourceHosts,
     });
@@ -542,6 +560,7 @@ export const forCollect = internalQuery({
     return {
       userId: args.userId,
       topics: effective.topics,
+      adjacentTopics: effective.adjacentTopics,
       mutedTopics: effective.mutedTopics,
       sources: effective.sources,
     };

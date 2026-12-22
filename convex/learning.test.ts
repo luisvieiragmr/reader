@@ -111,6 +111,8 @@ test("saves and finished reads enqueue learning candidates, skip briefs, and pro
   expect(await user.query(api.learning.list, {})).toEqual({
     topics: [],
     sources: [],
+    suggestedTopics: [],
+    suggestedSources: [],
     muted: [],
   });
 
@@ -208,4 +210,52 @@ test("pin promotes to manual preferences, mute blocks re-learning, unmute restor
   // Unmute removes the mute entry cleanly.
   await user.mutation(api.learning.unmute, { id: sourceId });
   expect((await user.query(api.learning.list, {})).muted).toEqual([]);
+});
+
+test("applyAdjacentDiscovery stores suggested topics and feed-verified sources, exposes them in list/discoveryConfig, and pins feedUrl", async () => {
+  const { t, user } = setup();
+
+  await user.mutation(api.settings.save, {
+    topics: ["Web dev", "gaming"],
+    enabled: true,
+    urls: ["https://lobste.rs/"],
+  });
+
+  await t.mutation(internal.learning.applyAdjacentDiscovery, {
+    userId,
+    now: T0,
+    suggestedTopics: [
+      { label: "WebGPU & browser graphics", rationale: "Bridges Web dev & Gaming" },
+      { label: "Web dev", rationale: "Should skip existing manual topic" },
+    ],
+    suggestedSources: [
+      {
+        host: "jason.today",
+        url: "https://jason.today/",
+        feedUrl: "https://jason.today/rss.xml",
+        rationale: "Similar to Radiance Sweeping (RSS verified)",
+      },
+    ],
+  });
+
+  const listed = await user.query(api.learning.list, {});
+  expect(listed.suggestedTopics.map((x) => x.label)).toEqual([
+    "WebGPU & browser graphics",
+  ]);
+  expect(listed.suggestedSources.map((x) => ({ label: x.label, feedUrl: x.feedUrl }))).toEqual([
+    { label: "jason.today", feedUrl: "https://jason.today/rss.xml" },
+  ]);
+
+  const config = await user.query(api.settings.discoveryConfig, {});
+  expect(config.adjacentTopics).toEqual([
+    { label: "WebGPU & browser graphics", rationale: "Bridges Web dev & Gaming" },
+  ]);
+
+  // Pinning a suggested source adds it with its verified feedUrl!
+  await user.mutation(api.learning.pin, { id: listed.suggestedSources[0]!._id });
+  const settings = await user.query(api.settings.get, {});
+  expect(settings.sources.find((s) => s.host === "jason.today")).toMatchObject({
+    url: "https://jason.today/",
+    feedUrl: "https://jason.today/rss.xml",
+  });
 });

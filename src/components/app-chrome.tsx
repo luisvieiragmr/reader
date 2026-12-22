@@ -26,6 +26,7 @@ import {
   Sun,
 } from "lucide-react";
 import { AddUrlForm } from "@/components/add-url-form";
+import { RheiumOrb } from "@/components/rheium-orb";
 import { SearchPalette } from "@/components/chrome/search-palette";
 import {
   ChromeCircleButton,
@@ -204,9 +205,10 @@ export function AppChrome({
   const pathname = usePathname();
   const { cycleTheme, theme } = useAppearance();
   const isReaderRoute = pathname.startsWith("/read/");
-  const onHome = pathname === "/" || isReaderRoute;
+  const onHome = pathname === "/";
   const onMagazine = pathname.startsWith("/magazine");
-  const onSaved = pathname === "/saved" || pathname.startsWith("/briefs");
+  const onSaved =
+    pathname === "/saved" || pathname.startsWith("/briefs") || isReaderRoute;
   const onSettings =
     pathname.startsWith("/settings") || pathname.startsWith("/extension");
 
@@ -214,6 +216,7 @@ export function AppChrome({
   const [composerOpenPath, setComposerOpenPath] = useState<string | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [moreOpenPath, setMoreOpenPath] = useState<string | null>(null);
+  const [logoMorphTick, setLogoMorphTick] = useState(0);
   const composerOpen = composerOpenPath === pathname;
   const moreOpen = moreOpenPath === pathname;
   const moreRef = useRef<HTMLDivElement>(null);
@@ -296,7 +299,7 @@ export function AppChrome({
           {!hidden ? <ChromeProgressBar /> : null}
 
           {!hidden ? (
-            <header className="queue-header-fade sticky top-0 z-20">
+            <header className="queue-header sticky top-0 z-20">
               <div className="mx-auto grid h-16 w-full max-w-[45rem] grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-2 px-5 sm:px-6">
                 <div className="flex min-w-0 items-center justify-start gap-2">
                   {leftExtras}
@@ -317,10 +320,14 @@ export function AppChrome({
                 {!minimalHeader ? (
                   <Link
                     href="/"
-                    className="queue-focus inline-flex size-[34px] items-center justify-center rounded-full font-serif text-[26px] font-semibold leading-none tracking-[-0.04em] text-foreground"
-                    aria-label="Queue home"
+                    onClick={() => setLogoMorphTick((count) => count + 1)}
+                    className="queue-focus inline-flex size-[44px] items-center justify-center rounded-full text-foreground"
+                    aria-label="Home"
                   >
-                    Q
+                    <RheiumOrb
+                      size={42}
+                      morphKey={`${pathname}:${logoMorphTick}`}
+                    />
                   </Link>
                 ) : (
                   <span aria-hidden="true" />

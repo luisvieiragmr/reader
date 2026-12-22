@@ -3,6 +3,7 @@ import { PUBLIC_ARTICLE_ACCEPT_HEADER } from "../src/lib/fetch-public-article";
 import {
   classifySource,
   discoverFeedLinks,
+  extractAggregatorHtmlItems,
   parseFeed,
   parseFeedDocument,
   pollSourceFeeds,
@@ -459,4 +460,76 @@ test("handles malformed percent-encoding in untitled feed item URLs without thro
   const items = parseFeed(rss, "https://example.com/");
   expect(items).toHaveLength(1);
   expect(items[0]?.title).toBe("100% fast parser");
+});
+
+test("extractAggregatorHtmlItems extracts titled, dated external links from feedless aggregator HTML and ignores OPML/source chrome", async () => {
+  const html = `<!doctype html><html><head>
+    <link rel="alternate" type="application/rss+xml" title="OPML" href="https://engineeringblogs.xyz/engblogs.opml" />
+  </head><body>
+    <header><a href="https://engineeringblogs.xyz/engblogs.opml">OPML</a></header>
+    <h2>Saturday, December 12, 2026</h2>
+    <div class="entries">
+      <div class="entry">
+        <span class="source"><a href="https://aws.amazon.com/blogs/">AWS Blog</a></span>
+        <span class="title"><a href="https://aws.amazon.com/blogs/ml/claude-opus-5-6">Introducing Claude Opus 5.6 on AWS</a></span>
+      </div>
+      <div class="entry">
+        <span class="source"><a href="https://vercel.com/">Vercel</a></span>
+        <span class="title"><a href="https://vercel.com/changelog/vercel-ci-grok-origin">Vercel CI now supports Grok Origin repositories</a></span>
+      </div>
+    </div>
+    <h2>Friday, December 11, 2026</h2>
+    <div class="entries">
+      <div class="entry">
+        <span class="source"><a href="https://engineering.fb.com/">Meta</a></span>
+        <span class="title"><a href="https://engineering.fb.com/2026/12/11/post-quantum">Accelerating Meta's Migration to Post-Quantum Cryptography</a></span>
+      </div>
+    </div>
+    <h2>Monday, November 2, 2026</h2>
+    <div class="entries">
+      <div class="entry">
+        <span class="title"><a href="https://old.example.com/posts/stale">An Old Engineering Post From November</a></span>
+      </div>
+    </div>
+  </body></html>`;
+
+  expect(discoverFeedLinks(html, "https://engineeringblogs.xyz/")).toEqual([]);
+
+  const rawItems = extractAggregatorHtmlItems(html, "https://engineeringblogs.xyz/");
+  expect(rawItems.map((i) => ({ url: i.url, title: i.title }))).toEqual([
+    {
+      url: "https://aws.amazon.com/blogs/ml/claude-opus-5-6",
+      title: "Introducing Claude Opus 5.6 on AWS",
+    },
+    {
+      url: "https://vercel.com/changelog/vercel-ci-grok-origin",
+      title: "Vercel CI now supports Grok Origin repositories",
+    },
+    {
+      url: "https://engineering.fb.com/2026/12/11/post-quantum",
+      title: "Accelerating Meta's Migration to Post-Quantum Cryptography",
+    },
+    {
+      url: "https://old.example.com/posts/stale",
+      title: "An Old Engineering Post From November",
+    },
+  ]);
+  expect(rawItems[0]?.publishedAt).toBe(Date.UTC(2026, 11, 12, 12));
+  expect(rawItems[2]?.publishedAt).toBe(Date.UTC(2026, 11, 11, 12));
+
+  const polled = await pollSourceFeeds({
+    now: NOW,
+    sources: [{ url: "https://engineeringblogs.xyz/", host: "engineeringblogs.xyz" }],
+    fetcher: async () => new Response(html, { status: 200 }),
+  });
+
+  // Stale November item filtered out; source is NOT feedless (no Exa livecrawl needed!)
+  expect(polled.feedlessSources).toEqual([]);
+  expect(polled.items).toHaveLength(3);
+  expect(polled.sourceUpdates[0]).toEqual({
+    url: "https://engineeringblogs.xyz/",
+    kind: "aggregator",
+    lastFetchedAt: NOW,
+    itemCount: 3,
+  });
 });

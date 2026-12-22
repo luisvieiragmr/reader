@@ -5,6 +5,7 @@ import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { cleanMarkdownText, htmlToMarkdown, isHtmlBody } from "@/lib/html-to-markdown";
 import { imageSlot, resizedImage } from "@/lib/resized-image";
+import { formatBriefParagraphs } from "../../shared/research-article";
 
 const remarkPlugins = [remarkGfm];
 
@@ -85,13 +86,17 @@ const markdownComponents: ComponentProps<typeof Markdown>["components"] = {
 
 export const ArticleMarkdown = memo(function ArticleMarkdown({
   body,
+  formatBrief = false,
 }: {
   body: string;
+  formatBrief?: boolean;
 }) {
-  const markdown = useMemo(
-    () => (isHtmlBody(body) ? htmlToMarkdown(body) : cleanMarkdownText(body)),
-    [body],
-  );
+  const markdown = useMemo(() => {
+    const normalized = isHtmlBody(body)
+      ? htmlToMarkdown(body)
+      : cleanMarkdownText(body);
+    return formatBrief ? formatBriefParagraphs(normalized) : normalized;
+  }, [body, formatBrief]);
 
   return (
     <Markdown remarkPlugins={remarkPlugins} components={markdownComponents}>

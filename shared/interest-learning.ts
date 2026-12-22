@@ -51,7 +51,11 @@ const EXCLUDED_SOURCE_HOSTS = new Set([
 ]);
 
 export type LearnedInterestKind = "topic" | "source";
-export type LearnedInterestStatus = "candidate" | "active" | "muted";
+export type LearnedInterestStatus =
+  | "candidate"
+  | "suggested"
+  | "active"
+  | "muted";
 
 export type LearnedInterestState = {
   status: LearnedInterestStatus;

@@ -203,6 +203,7 @@ describe("collectSearch", () => {
       topics: ["AI"],
       sources: [{ url: "https://simonwillison.net/", host: "simonwillison.net" }],
       hostAffinity: { "simonwillison.net": 2 },
+      knownUrls: ["https://simonwillison.net/2026/known/"],
     });
 
     expect(mutation).toHaveBeenCalledWith(api.settings.recordSourceStatus, {

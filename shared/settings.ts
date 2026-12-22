@@ -32,6 +32,7 @@ export type SourceLink = {
   lastFetchedAt?: number;
   lastError?: string;
   itemCount?: number;
+  learned?: boolean;
 };
 
 export type StoredPreferences = {

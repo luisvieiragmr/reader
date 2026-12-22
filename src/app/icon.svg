@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" shape-rendering="geometricPrecision">
+  <style>
+    .orb {
+      color: #1d1a16;
+    }
+    .orb-tint {
+      opacity: 0.045;
+    }
+    .orb-rim {
+      opacity: 0.85;
+    }
+    @media (prefers-color-scheme: dark) {
+      .orb {
+        color: #f4f4f6;
+      }
+      .orb-tint {
+        opacity: 0.075;
+      }
+      .orb-rim {
+        opacity: 0.8;
+      }
+    }
+  </style>
+  <defs>
+    <clipPath id="rheium-icon-clip">
+      <circle cx="50" cy="50" r="35.5" />
+    </clipPath>
+  </defs>
+  <g class="orb">
+    <circle cx="50" cy="50" r="37" fill="currentColor" class="orb-tint" />
+    <g clip-path="url(#rheium-icon-clip)">
+      <g transform="rotate(-5 50 50)">
+        <path
+          d="M -12 116 L -12 67.5 C 12 69, 30 63.5, 50 66 C 70 68.5, 92 63.5, 112 66 L 112 116 Z"
+          fill="currentColor"
+        />
+        <circle cx="42" cy="46" r="5.6" fill="currentColor" />
+        <circle cx="61" cy="38" r="3.6" fill="currentColor" />
+      </g>
+    </g>
+    <circle
+      cx="50"
+      cy="50"
+      r="38"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="5.6"
+      class="orb-rim"
+    />
+  </g>
+</svg>

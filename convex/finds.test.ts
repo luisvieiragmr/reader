@@ -327,8 +327,16 @@ test("knownUrls returns normalized URLs across all find statuses and saved artic
     bodyHtml: "<p>Saved</p>",
     wordCount: 10,
   });
-  // Briefs should not appear in knownUrls; other users' URLs should not leak.
+  // Bookmarks should be included in knownUrls; briefs and other users' URLs should not.
   await t.run(async (ctx) => {
+    await ctx.db.insert("articles", {
+      userId,
+      url: "https://www.bookmarked.dev/post",
+      title: "Bookmarked",
+      bodyHtml: "<p>Bookmark</p>",
+      wordCount: 5,
+      origin: "bookmark",
+    });
     await ctx.db.insert("articles", {
       userId,
       url: "urn:reader:brief:2026-11-14-123",
@@ -347,6 +355,7 @@ test("knownUrls returns normalized URLs across all find statuses and saved artic
 
   const known = await user.query(api.finds.knownUrls, {});
   expect(known.sort()).toEqual([
+    "https://bookmarked.dev/post",
     "https://example.com/dismissed-post",
     "https://example.com/new-post",
     "https://example.com/saved-find",
@@ -450,6 +459,36 @@ test("list sorts new finds by score desc, publishedAt desc, then creation time a
   expect(listed[0]?.score).toBe(0.99);
   expect(listed[1]?.title).toBe("Article 2");
   expect(listed[2]?.title).toBe("Article 1");
+});
+
+test("list applies read-time recency decay so fresh finds rise above stale higher-scored finds", async () => {
+  const t = convexTest(schema, modules);
+  const user = asUser(t, "user_a");
+  const dayMs = 24 * 60 * 60 * 1000;
+  const today = Date.parse("2026-12-22T10:00:00Z");
+
+  await user.mutation(api.finds.storeExtracted, {
+    url: "https://example.com/stale-high",
+    title: "Stale High Score",
+    bodyHtml: "<p>Old</p>",
+    wordCount: 100,
+    publishedAt: today - 4 * dayMs,
+    score: 0.91,
+  });
+  await user.mutation(api.finds.storeExtracted, {
+    url: "https://example.com/fresh-solid",
+    title: "Fresh Solid Find",
+    bodyHtml: "<p>New</p>",
+    wordCount: 100,
+    publishedAt: today,
+    score: 0.65,
+  });
+
+  const listed = await user.query(api.finds.list, {});
+  expect(listed.map((item) => item.title)).toEqual([
+    "Fresh Solid Find",
+    "Stale High Score",
+  ]);
 });
 
 test("pending returns newer unextracted finds even when 20+ older finds are already materialized", async () => {

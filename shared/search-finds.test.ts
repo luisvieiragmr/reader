@@ -30,9 +30,11 @@ import {
   batchTopics,
   computeAffinityBonus,
   computeFreshnessScore,
+  computeLexicalScore,
   rankFinds,
   searchFinds,
   searchFindsDetailed,
+  selectLlmCandidates,
 } from "./search-finds";
 
 const NOW = Date.parse("2026-12-13T12:00:00Z");
@@ -315,4 +317,245 @@ test("composite ranking combines freshness decay, hostAffinity, and per-host div
   for (let i = 1; i < ranked.length; i += 1) {
     expect(ranked[i - 1]!.score).toBeGreaterThanOrEqual(ranked[i]!.score);
   }
+});
+
+test("deduplicates knownUrls before LLM scoring and MAX_FINDS capping, and filters localized/case-study noise", async () => {
+  const rss = `<rss version="2.0"><channel>
+    <item>
+      <title>Already Seen AI Story</title>
+      <link>https://seen.dev/posts/already-seen</link>
+      <pubDate>Sat, 12 Dec 2026 11:00:00 GMT</pubDate>
+    </item>
+    <item>
+      <title>Opus 5.6 and Sonnet 5.6</title>
+      <link>https://anthropic.com/claude-opus-5-6</link>
+      <pubDate>Sat, 12 Dec 2026 10:00:00 GMT</pubDate>
+    </item>
+    <item>
+      <title>Romanian duplicate</title>
+      <link>https://openai.com/ro-RO/index/balyasny/</link>
+      <pubDate>Sat, 12 Dec 2026 10:00:00 GMT</pubDate>
+    </item>
+    <item>
+      <title>Customer story fluff</title>
+      <link>https://openai.com/business/customer-stories/qodo/</link>
+      <pubDate>Sat, 12 Dec 2026 10:00:00 GMT</pubDate>
+    </item>
+  </channel></rss>`;
+
+  generateTextMock.mockImplementationOnce(async ({ prompt }: { prompt: string }) => {
+    expect(prompt).not.toContain("Already Seen AI Story");
+    expect(prompt).not.toContain("Romanian duplicate");
+    expect(prompt).not.toContain("Customer story fluff");
+    expect(prompt).toContain("Opus 5.6 and Sonnet 5.6");
+    return { output: { scores: [{ index: 0, relevance: 0.95 }] } };
+  });
+
+  const articles = await searchFinds({
+    apiKey: "exa-key",
+    openaiApiKey: "openai-key",
+    now: NOW,
+    topics: ["Applied AI"],
+    sources: [{ url: "https://news.ycombinator.com/rss", host: "news.ycombinator.com" }],
+    knownUrls: ["https://www.seen.dev/posts/already-seen"],
+    fetcher: async () => new Response(rss, { status: 200 }),
+  });
+
+  expect(articles.map((a) => a.url)).toEqual(["https://anthropic.com/claude-opus-5-6"]);
+});
+
+test("selectLlmCandidates stratifies across sources so high-volume feeds never starve aggregators", () => {
+  const rpsItems = Array.from({ length: 40 }, (_, i) => ({
+    url: `https://rockpapershotgun.com/game-${i}`,
+    host: "rockpapershotgun.com",
+    title: `Game ${i}`,
+    sourceUrl: "https://rockpapershotgun.com/",
+    publishedAt: NOW - i * 3600_000,
+    sourceRank: i,
+  }));
+  const hnItems = Array.from({ length: 15 }, (_, i) => ({
+    url: `https://blog${i}.dev/post`,
+    host: `blog${i}.dev`,
+    title: `HN Story ${i}`,
+    sourceUrl: "https://news.ycombinator.com/",
+    sourceRank: i,
+  }));
+  const learnedItems = Array.from({ length: 15 }, (_, i) => ({
+    url: `https://openai.com/index/post-${i}`,
+    host: "openai.com",
+    title: `OpenAI Post ${i}`,
+    sourceUrl: "https://openai.com/",
+    sourceRank: i,
+  }));
+
+  const pool = selectLlmCandidates({
+    candidates: [...rpsItems, ...hnItems, ...learnedItems],
+    sources: [
+      { url: "https://rockpapershotgun.com/", host: "rockpapershotgun.com" },
+      { url: "https://news.ycombinator.com/", host: "news.ycombinator.com" },
+      { url: "https://openai.com/", host: "openai.com", learned: true },
+    ],
+    learnedSourceUrls: new Set(["https://openai.com/"]),
+    now: NOW,
+    maxCandidates: 40,
+  });
+
+  const hnCount = pool.filter((c) => c.sourceUrl === "https://news.ycombinator.com/").length;
+  const learnedCount = pool.filter((c) => c.sourceUrl === "https://openai.com/").length;
+  expect(hnCount).toBe(15);
+  expect(learnedCount).toBeLessThanOrEqual(8);
+});
+
+test("rankFinds caps learned sources (including subdomains), boosts cross-source stories, and ensures per-source fairness", () => {
+  const candidates = [
+    // 4 items from learned openai.com + developers.openai.com -> capped at 2 total across learned root
+    ...Array.from({ length: 2 }, (_, i) => ({
+      url: `https://openai.com/index/story-${i}`,
+      host: "openai.com",
+      title: `OpenAI AI Story ${i}`,
+      sourceUrl: "https://openai.com/",
+      sourceUrls: ["https://openai.com/"],
+      publishedAt: NOW - 1000,
+    })),
+    ...Array.from({ length: 2 }, (_, i) => ({
+      url: `https://developers.openai.com/blog/dev-${i}`,
+      host: "developers.openai.com",
+      title: `OpenAI Dev AI Story ${i}`,
+      sourceUrl: "https://openai.com/",
+      sourceUrls: ["https://openai.com/"],
+      publishedAt: NOW - 1000,
+    })),
+    // 8 high-scoring items from manual source A
+    ...Array.from({ length: 8 }, (_, i) => ({
+      url: `https://site-a-${i}.dev/ai-post`,
+      host: `site-a-${i}.dev`,
+      title: `AI Deep Dive A${i}`,
+      sourceUrl: "https://source-a.example/",
+      sourceUrls: ["https://source-a.example/"],
+      publishedAt: NOW - 1000,
+    })),
+    // 2 solid items from manual source B (slightly lower relevance, must still get fair slots)
+    {
+      url: "https://site-b-1.dev/post",
+      host: "site-b-1.dev",
+      title: "Solid B1",
+      sourceUrl: "https://source-b.example/",
+      sourceUrls: ["https://source-b.example/"],
+      publishedAt: NOW - 1000,
+    },
+    // Cross-source item appearing on both A and B gets boosted
+    {
+      url: "https://shared.dev/opus-5-6",
+      host: "shared.dev",
+      title: "Opus 5.6 Cross Source",
+      sourceUrl: "https://source-a.example/",
+      sourceUrls: ["https://source-a.example/", "https://source-b.example/"],
+      publishedAt: NOW - 1000,
+    },
+  ];
+
+  const llmScores = new Map<number, number>();
+  candidates.forEach((_, idx) => {
+    llmScores.set(idx, idx < 4 ? 0.95 : idx < 12 ? 0.85 : idx === 12 ? 0.65 : 0.85);
+  });
+
+  const ranked = rankFinds({
+    candidates,
+    topics: ["Applied AI"],
+    llmScores,
+    learnedSourceUrls: ["https://openai.com/"],
+    now: NOW,
+    maxFinds: 8,
+  });
+
+  const openaiCount = ranked.filter(
+    (item) => item.host === "openai.com" || item.host === "developers.openai.com",
+  ).length;
+  expect(openaiCount).toBeLessThanOrEqual(2);
+  expect(ranked[0]?.url).toBe("https://shared.dev/opus-5-6");
+  expect(ranked.some((item) => item.url === "https://site-b-1.dev/post")).toBe(true);
+});
+
+test("computeLexicalScore handles short multi-word technical topics like Applied AI and Web dev", () => {
+  expect(
+    computeLexicalScore(
+      { url: "https://example.com/ai-agents", title: "New AI Agent Patterns" },
+      ["Applied AI"],
+    ),
+  ).toBeGreaterThan(0);
+  expect(
+    computeLexicalScore(
+      { url: "https://example.com/web-platform", title: "Improving the web platform" },
+      ["Web dev"],
+    ),
+  ).toBeGreaterThan(0);
+});
+
+test("rankFinds reserves bounded explore slots for adjacent standouts without letting them crowd out core finds", () => {
+  const coreCandidates = Array.from({ length: 10 }, (_, i) => ({
+    url: `https://core-${i}.dev/ai-post`,
+    host: `core-${i}.dev`,
+    title: `Core AI Post ${i}`,
+    sourceUrl: "https://lobste.rs/",
+    sourceUrls: ["https://lobste.rs/"],
+    publishedAt: NOW - 1000,
+  }));
+  const adjacentCandidates = [
+    {
+      url: "https://meta.dev/post-quantum",
+      host: "meta.dev",
+      title: "Post-Quantum Cryptography Migration",
+      sourceUrl: "https://engineeringblogs.xyz/",
+      sourceUrls: ["https://engineeringblogs.xyz/"],
+      publishedAt: NOW - 1000,
+    },
+    {
+      url: "https://webgpu.dev/radiance",
+      host: "webgpu.dev",
+      title: "WebGPU Radiance Cascades",
+      discoveryKind: "adjacent" as const,
+      discoveryNote: "Adjacent · WebGPU & browser graphics",
+      publishedAt: NOW - 1000,
+    },
+    {
+      url: "https://extra-adjacent.dev/third",
+      host: "extra-adjacent.dev",
+      title: "Third Adjacent Story",
+      discoveryKind: "adjacent" as const,
+      discoveryNote: "Adjacent · Browser engines",
+      publishedAt: NOW - 1000,
+    },
+  ];
+
+  const all = [...coreCandidates, ...adjacentCandidates];
+  const llmScores = new Map<number, { relevance: number; adjacent?: boolean }>();
+  all.forEach((_, idx) => {
+    if (idx < 10) {
+      llmScores.set(idx, { relevance: 0.9, adjacent: false });
+    } else if (idx === 10) {
+      llmScores.set(idx, { relevance: 0.58, adjacent: true });
+    } else if (idx === 11) {
+      llmScores.set(idx, { relevance: 0.66, adjacent: true });
+    } else {
+      llmScores.set(idx, { relevance: 0.6, adjacent: true });
+    }
+  });
+
+  const ranked = rankFinds({
+    candidates: all,
+    topics: ["Applied AI"],
+    llmScores,
+    now: NOW,
+    maxFinds: 8,
+    maxExploreFinds: 2,
+  });
+
+  const adjacentPicked = ranked.filter((item) => item.discoveryKind === "adjacent");
+  const corePicked = ranked.filter((item) => item.discoveryKind === "core");
+  expect(adjacentPicked).toHaveLength(2);
+  expect(corePicked).toHaveLength(6);
+  expect(adjacentPicked.map((a) => a.url).sort()).toEqual([
+    "https://meta.dev/post-quantum",
+    "https://webgpu.dev/radiance",
+  ]);
 });

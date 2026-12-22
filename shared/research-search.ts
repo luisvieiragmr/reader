@@ -28,6 +28,7 @@ export type ResearchQueryConfig = {
   systemPrompt: string;
   format: BriefFormat;
   sectionGuidance: string;
+  paragraphGuidance: string;
 };
 
 export type WriteResearchArticleArgs = ResearchQueryArgs & {
@@ -46,16 +47,18 @@ Use only the retrieved pages. Cite every concrete claim, figure, and quotation w
 
 English. No preamble.
 
-Five to eight sections, each several paragraphs of prose under a specific heading. Move through the subject: what it is and why it matters now, what has changed, where sources disagree, the evidence (figures, cases, mechanisms), and what is still unresolved. Prefer primary reporting and distinct viewpoints over repeated coverage of the same fact.`;
+Five to eight sections, each under a specific heading and split into 3 to 5 logical paragraphs of prose (2 to 4 sentences per paragraph, one distinct idea, mechanism, example, or shift in perspective per paragraph — never a dense wall of text). Move through the subject: what it is and why it matters now, what has changed, where sources disagree, the evidence (figures, cases, mechanisms), and what is still unresolved. Prefer primary reporting and distinct viewpoints over repeated coverage of the same fact.`;
 
 const FORMAT_PROMPTS: Record<
   BriefFormat,
-  { system: string; sectionGuidance: string }
+  { system: string; sectionGuidance: string; paragraphGuidance: string }
 > = {
   deep_dive: {
     system: SYSTEM_PROMPT,
     sectionGuidance:
       "Five to eight sections that explore the subject in the order given in the system prompt.",
+    paragraphGuidance:
+      "Three to five logical paragraphs of prose for this section (2 to 4 sentences each, one distinct idea, mechanism, or piece of evidence per paragraph). Never combine the whole section into one dense block.",
   },
   debate_map: {
     system: `Write a sharp, balanced debate map exploring the strongest competing viewpoints on this subject for an informed reader.
@@ -64,9 +67,11 @@ Use only the retrieved pages. Cite every concrete claim, figure, and quotation w
 
 English. No preamble.
 
-Four to six sections, each several paragraphs of prose under a specific heading. Frame what is genuinely contested, steelman the two or three strongest opposing camps with their best primary evidence, pinpoint the exact empirical or architectural fault lines where they diverge, and explain what evidence or event would settle the disagreement.`,
+Four to six sections, each under a specific heading and split into 3 to 5 logical paragraphs of prose (2 to 4 sentences per paragraph, one distinct camp, piece of evidence, or fault line per paragraph — never a dense wall of text). Frame what is genuinely contested, steelman the two or three strongest opposing camps with their best primary evidence, pinpoint the exact empirical or architectural fault lines where they diverge, and explain what evidence or event would settle the disagreement.`,
     sectionGuidance:
       "Four to six sections mapping the competing viewpoints, evidence fault lines, and what could settle the debate.",
+    paragraphGuidance:
+      "Three to five logical paragraphs of prose for this section (2 to 4 sentences each, one distinct camp, piece of evidence, or fault line per paragraph). Never combine the whole section into one dense block.",
   },
   state_of_play: {
     system: `Write an up-to-date state-of-play briefing on what has concretely shifted in this subject over the past few months.
@@ -75,20 +80,24 @@ Use only the retrieved pages. Cite every concrete claim, figure, and quotation w
 
 English. No preamble.
 
-Four to six sections, each several paragraphs of prose under a specific heading. Focus on recent inflection points, releases, policy or market shifts, concrete metrics and primary cases, second-order effects, and the specific milestones to watch next.`,
+Four to six sections, each under a specific heading and split into 3 to 5 logical paragraphs of prose (2 to 4 sentences per paragraph, one distinct shift, metric, or implication per paragraph — never a dense wall of text). Focus on recent inflection points, releases, policy or market shifts, concrete metrics and primary cases, second-order effects, and the specific milestones to watch next.`,
     sectionGuidance:
       "Four to six sections covering concrete recent shifts, metrics, second-order effects, and upcoming milestones.",
+    paragraphGuidance:
+      "Three to five logical paragraphs of prose for this section (2 to 4 sentences each, one distinct shift, metric, or implication per paragraph). Never combine the whole section into one dense block.",
   },
   field_note: {
-    system: `Write a crisp, high-density field note exploring this focused thread for an informed reader (~600 to 900 words total).
+    system: `Write a crisp, high-signal field note exploring this focused thread for an informed reader (~600 to 900 words total).
 
 Use only the retrieved pages. Cite every concrete claim, figure, and quotation with a markdown link like [Publisher](https://…). Leave out claims you cannot verify. State each claim once.
 
 English. No preamble.
 
-Three to four concise sections, one to two tight paragraphs per section under a specific heading. Lead with the non-obvious mechanism or connection, ground it in primary evidence or real cases, note the main caveat or counterargument, and close with the sharpest open question.`,
+Three to four concise sections, each under a specific heading and split into 2 to 3 short, logical paragraphs of prose (2 to 3 sentences per paragraph, one clear point per paragraph — never a dense wall of text). Lead with the non-obvious mechanism or connection, ground it in primary evidence or real cases, note the main caveat or counterargument, and close with the sharpest open question.`,
     sectionGuidance:
       "Three to four concise sections (~600-900 words total) with high signal and zero filler.",
+    paragraphGuidance:
+      "Two to three concise, logical paragraphs of prose for this section (2 to 3 sentences each, one clear point or example per paragraph). Never combine the whole section into one dense block.",
   },
 };
 
@@ -186,6 +195,7 @@ export function buildResearchQueryConfig(
     systemPrompt: systemParts.join("\n\n"),
     format,
     sectionGuidance: formatSpec.sectionGuidance,
+    paragraphGuidance: formatSpec.paragraphGuidance,
   };
 }
 
@@ -217,13 +227,17 @@ export async function writeResearchArticle(
                 description:
                   "Specific section title, not a generic label such as Overview.",
               },
-              text: {
-                type: "string",
-                description:
-                  "Paragraphs of markdown prose. Cite every concrete claim with a markdown link. No bullet lists.",
+              paragraphs: {
+                type: "array",
+                description: config.paragraphGuidance,
+                items: {
+                  type: "string",
+                  description:
+                    "One focused paragraph of markdown prose (2 to 4 sentences). Cite every concrete claim with a markdown link. No bullet lists.",
+                },
               },
             },
-            required: ["heading", "text"],
+            required: ["heading", "paragraphs"],
           },
         },
       },

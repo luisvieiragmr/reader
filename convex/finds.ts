@@ -11,6 +11,8 @@ const LIST_FETCH_LIMIT = 60;
 const DEDUP_LIMIT = 200;
 const AFFINITY_LIMIT = 200;
 const FINISHED_PROGRESS = 80;
+const DAY_MS = 24 * 60 * 60 * 1000;
+const DISPLAY_HALF_LIFE_DAYS = 3;
 
 const findSummary = v.object({
   _id: v.id("finds"),
@@ -22,6 +24,8 @@ const findSummary = v.object({
   imageUrl: v.optional(v.string()),
   articleId: v.optional(v.id("articles")),
   score: v.optional(v.number()),
+  discoveryKind: v.optional(v.union(v.literal("core"), v.literal("adjacent"))),
+  discoveryNote: v.optional(v.string()),
   status: v.union(
     v.literal("new"),
     v.literal("saved"),
@@ -41,9 +45,21 @@ export const list = query({
       )
       .order("desc")
       .take(LIST_FETCH_LIMIT);
+    const anchorTime = rows.reduce(
+      (max, row) => Math.max(max, row.publishedAt ?? row._creationTime),
+      0,
+    );
+    const displayScore = (row: (typeof rows)[number]) => {
+      if (row.score === undefined) {
+        return -Infinity;
+      }
+      const itemTime = row.publishedAt ?? row._creationTime;
+      const ageDays = Math.max(0, (anchorTime - itemTime) / DAY_MS);
+      return row.score * Math.pow(0.5, ageDays / DISPLAY_HALF_LIFE_DAYS);
+    };
     rows.sort((a, b) => {
-      const scoreA = a.score ?? -Infinity;
-      const scoreB = b.score ?? -Infinity;
+      const scoreA = displayScore(a);
+      const scoreB = displayScore(b);
       if (scoreA !== scoreB) {
         return scoreB - scoreA;
       }
@@ -64,6 +80,12 @@ export const list = query({
       imageUrl: row.imageUrl,
       articleId: row.articleId,
       ...(row.score !== undefined ? { score: row.score } : {}),
+      ...(row.discoveryKind !== undefined
+        ? { discoveryKind: row.discoveryKind }
+        : {}),
+      ...(row.discoveryNote !== undefined
+        ? { discoveryNote: row.discoveryNote }
+        : {}),
       status: row.status,
     }));
   },
@@ -152,7 +174,11 @@ async function loadKnownUrls(ctx: QueryCtx, userId: string): Promise<string[]> {
     urls.add(normalized.ok ? normalized.source.url : row.url);
   }
   for (const row of articles) {
-    if (row.origin !== undefined && row.origin !== "saved") {
+    if (
+      row.origin !== undefined &&
+      row.origin !== "saved" &&
+      row.origin !== "bookmark"
+    ) {
       continue;
     }
     const normalized = normalizeSourceUrl(row.url);
@@ -320,6 +346,8 @@ const extractedArticle = v.object({
   bodyHtml: v.string(),
   wordCount: v.number(),
   score: v.optional(v.number()),
+  discoveryKind: v.optional(v.union(v.literal("core"), v.literal("adjacent"))),
+  discoveryNote: v.optional(v.string()),
 });
 
 type ExtractedArticleFields = {
@@ -333,6 +361,8 @@ type ExtractedArticleFields = {
   bodyHtml: string;
   wordCount: number;
   score?: number;
+  discoveryKind?: "core" | "adjacent";
+  discoveryNote?: string;
 };
 
 async function pendingUrls(ctx: QueryCtx | MutationCtx, userId: string) {
@@ -387,7 +417,7 @@ async function storeExtractedFind(
       q.eq("userId", userId).eq("url", normalized.source.url),
     )
     .unique();
-  const { score, ...articleFields } = article;
+  const { score, discoveryKind, discoveryNote, ...articleFields } = article;
   const articleId =
     existingArticle && existingArticle.origin !== "found"
       ? existingArticle._id
@@ -400,6 +430,7 @@ async function storeExtractedFind(
   const title = article.title.replace(/\s+/g, " ").trim().slice(0, 180);
   const excerpt =
     article.excerpt?.replace(/\s+/g, " ").trim().slice(0, 240) || undefined;
+  const cleanNote = discoveryNote?.replace(/\s+/g, " ").trim().slice(0, 120) || undefined;
   const display = {
     articleId,
     title: title || normalized.source.host,
@@ -409,6 +440,8 @@ async function storeExtractedFind(
       ? { publishedAt: article.publishedAt }
       : {}),
     ...(score !== undefined ? { score } : {}),
+    ...(discoveryKind !== undefined ? { discoveryKind } : {}),
+    ...(cleanNote ? { discoveryNote: cleanNote } : {}),
   };
   if (existing) {
     await ctx.db.patch("finds", existing._id, display);

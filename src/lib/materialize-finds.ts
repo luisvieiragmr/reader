@@ -1,10 +1,19 @@
 import { extractArticle, type ExtractedArticle } from "./extract-article";
 import { normalizeSourceUrl } from "../../shared/settings";
 
-export type MaterializeFindItem = string | { url: string; score?: number };
+export type MaterializeFindItem =
+  | string
+  | {
+      url: string;
+      score?: number;
+      discoveryKind?: "core" | "adjacent";
+      discoveryNote?: string;
+    };
 
 export type MaterializedArticle = ReturnType<typeof toConvexArticle> & {
   score?: number;
+  discoveryKind?: "core" | "adjacent";
+  discoveryNote?: string;
 };
 
 export type MaterializeFindsOptions = {
@@ -65,8 +74,14 @@ export async function materializeFinds(
       try {
         const extracted = await extractor(next.url);
         const article = toConvexArticle(extracted);
-        const payload: MaterializedArticle =
-          next.score !== undefined ? { ...article, score: next.score } : article;
+        const payload: MaterializedArticle = {
+          ...article,
+          ...(next.score !== undefined ? { score: next.score } : {}),
+          ...(next.discoveryKind !== undefined
+            ? { discoveryKind: next.discoveryKind }
+            : {}),
+          ...(next.discoveryNote ? { discoveryNote: next.discoveryNote } : {}),
+        };
         const result = await save(payload);
         if (result.added) {
           added += 1;
@@ -126,18 +141,29 @@ function buildScoreMap(
   return result;
 }
 
+type QueuedFind = {
+  url: string;
+  score?: number;
+  discoveryKind?: "core" | "adjacent";
+  discoveryNote?: string;
+};
+
 function buildMaterializeQueue(
   items: MaterializeFindItem[],
   known: Set<string>,
   scoreMap: Map<string, number>,
-): Array<{ url: string; score?: number }> {
-  const queue: Array<{ url: string; score?: number }> = [];
-  const byUrl = new Map<string, { url: string; score?: number }>();
+): QueuedFind[] {
+  const queue: QueuedFind[] = [];
+  const byUrl = new Map<string, QueuedFind>();
 
   for (const item of items) {
     const rawUrl = typeof item === "string" ? item : item.url;
     const explicitScore =
       typeof item === "string" ? undefined : item.score;
+    const discoveryKind =
+      typeof item === "string" ? undefined : item.discoveryKind;
+    const discoveryNote =
+      typeof item === "string" ? undefined : item.discoveryNote;
     const normalized = normalizeSourceUrl(rawUrl);
     if (!normalized.ok) {
       continue;
@@ -157,10 +183,21 @@ function buildMaterializeQueue(
       if (existing.score === undefined && score !== undefined) {
         existing.score = score;
       }
+      if (existing.discoveryKind === undefined && discoveryKind !== undefined) {
+        existing.discoveryKind = discoveryKind;
+      }
+      if (existing.discoveryNote === undefined && discoveryNote) {
+        existing.discoveryNote = discoveryNote;
+      }
       continue;
     }
 
-    const entry = { url, ...(score !== undefined ? { score } : {}) };
+    const entry: QueuedFind = {
+      url,
+      ...(score !== undefined ? { score } : {}),
+      ...(discoveryKind !== undefined ? { discoveryKind } : {}),
+      ...(discoveryNote ? { discoveryNote } : {}),
+    };
     byUrl.set(url, entry);
     queue.push(entry);
   }

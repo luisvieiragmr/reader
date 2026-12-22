@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { Button } from "@astryxdesign/core/Button";
 import { HStack, VStack } from "@astryxdesign/core/Stack";
+import { RheiumOrb } from "@/components/rheium-orb";
 
 const sections = [
   { href: "#showcase", label: "Showcase" },
@@ -19,8 +20,9 @@ export function LandingNav() {
       <HStack as="nav" aria-label="Primary" className="landing-nav landing-measure py-3">
         <Link
           href="#content"
-          className="landing-nav-brand queue-focus rounded-sm text-lg font-semibold tracking-tight text-foreground"
+          className="landing-nav-brand queue-focus inline-flex items-center gap-2 rounded-sm text-lg font-semibold tracking-tight text-foreground"
         >
+          <RheiumOrb size={24} />
           Queue
         </Link>
         <HStack as="ul" aria-label="Sections" gap={4} vAlign="center" className="landing-nav-links">

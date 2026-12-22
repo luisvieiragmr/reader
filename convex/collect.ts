@@ -14,6 +14,7 @@ import { env, internalAction } from "./_generated/server";
 type CollectUser = {
   userId: string;
   topics: string[];
+  adjacentTopics: Array<{ label: string; rationale?: string }>;
   mutedTopics: string[];
   sources: SourceLink[];
 };
@@ -110,13 +111,18 @@ async function collectUser(
     ctx.runQuery(internal.finds.hostAffinityForUser, { userId: user.userId }),
     ctx.runQuery(internal.finds.pendingForUser, { userId: user.userId }),
   ]);
+  const filteredKnownUrls = excludePendingUrls(knownUrls, pending);
   const result = await searchFindsDetailed({
     apiKey,
     ...(openaiApiKey ? { openaiApiKey } : {}),
     topics: user.topics,
+    ...(user.adjacentTopics.length > 0
+      ? { adjacentTopics: user.adjacentTopics }
+      : {}),
     ...(user.mutedTopics.length > 0 ? { mutedTopics: user.mutedTopics } : {}),
     sources: user.sources,
     hostAffinity,
+    knownUrls: filteredKnownUrls,
   });
   if (result.sourceUpdates.length > 0) {
     await ctx.runMutation(internal.settings.recordSourceStatusForUser, {
@@ -124,12 +130,13 @@ async function collectUser(
       updates: toSourceStatusUpdates(result.sourceUpdates),
     });
   }
-  const filteredKnownUrls = excludePendingUrls(knownUrls, pending);
   await materializeFinds(
     [
       ...result.articles.map((article) => ({
         url: article.url,
         score: article.score,
+        ...(article.discoveryKind ? { discoveryKind: article.discoveryKind } : {}),
+        ...(article.discoveryNote ? { discoveryNote: article.discoveryNote } : {}),
       })),
       ...pending.map((url) => ({ url })),
     ],

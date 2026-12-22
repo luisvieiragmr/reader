@@ -169,7 +169,13 @@ function SettingsForm({
   const [baseline, setBaseline] = useState(initial);
   const [draft, setDraft] = useState(initial);
   const [learned, setLearned] = useState<LearnedInterestsSnapshot>(
-    initialLearned ?? { topics: [], sources: [], muted: [] },
+    initialLearned ?? {
+      topics: [],
+      sources: [],
+      suggestedTopics: [],
+      suggestedSources: [],
+      muted: [],
+    },
   );
   const [busyLearnedId, setBusyLearnedId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -288,6 +294,8 @@ function SettingsForm({
         ...prev,
         topics: prev.topics.filter((entry) => entry._id !== item._id),
         sources: prev.sources.filter((entry) => entry._id !== item._id),
+        suggestedTopics: prev.suggestedTopics.filter((entry) => entry._id !== item._id),
+        suggestedSources: prev.suggestedSources.filter((entry) => entry._id !== item._id),
       }));
       if (item.kind === "topic") {
         const added = addTopics(draft, item.label);
@@ -324,6 +332,8 @@ function SettingsForm({
       setLearned((prev) => ({
         topics: prev.topics.filter((entry) => entry._id !== item._id),
         sources: prev.sources.filter((entry) => entry._id !== item._id),
+        suggestedTopics: prev.suggestedTopics.filter((entry) => entry._id !== item._id),
+        suggestedSources: prev.suggestedSources.filter((entry) => entry._id !== item._id),
         muted: [
           { ...item, status: "muted" },
           ...prev.muted.filter((entry) => entry._id !== item._id),
@@ -548,6 +558,57 @@ function SettingsForm({
             </VStack>
           </VStack>
         ) : null}
+        {draft.autoLearnEnabled && learned.suggestedSources.length > 0 ? (
+          <VStack gap={2} paddingBlockStart={2}>
+            <Text type="supporting">
+              Adjacent publications with verified feeds — keep to follow, or mute to hide.
+            </Text>
+            <VStack gap={0} className="w-full border-t border-border">
+              {learned.suggestedSources.map((item) => (
+                <HStack
+                  key={item._id}
+                  gap={2}
+                  hAlign="between"
+                  vAlign="center"
+                  paddingBlock={2}
+                  className="border-b border-border last:border-b-0"
+                >
+                  <HStack gap={2} vAlign="center" wrap="wrap" className="min-w-0 flex-1">
+                    <Text maxLines={1} hasTruncateTooltip={false} weight="medium">
+                      {item.label}
+                    </Text>
+                    <Token label="Adjacent" size="sm" color="gray" />
+                    {item.rationale ? (
+                      <Text type="supporting">{item.rationale}</Text>
+                    ) : null}
+                  </HStack>
+                  <HStack gap={1} vAlign="center">
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      label={`Keep ${item.label}`}
+                      isDisabled={busyLearnedId === item._id}
+                      onClick={() => onPinLearned(item)}
+                    >
+                      Keep
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      label={`Mute ${item.label}`}
+                      isDisabled={busyLearnedId === item._id}
+                      onClick={() => onMuteLearned(item)}
+                    >
+                      Mute
+                    </Button>
+                  </HStack>
+                </HStack>
+              ))}
+            </VStack>
+          </VStack>
+        ) : null}
       </VStack>
 
       <VStack as="section" gap={3} aria-labelledby="topics-heading">
@@ -620,6 +681,26 @@ function SettingsForm({
             </Text>
             <HStack as="ul" gap={2} wrap="wrap">
               {learned.topics.map((item) => (
+                <VStack as="li" key={item._id}>
+                  <Token
+                    label={item.label}
+                    color="gray"
+                    isDisabled={busyLearnedId === item._id}
+                    onClick={() => onPinLearned(item)}
+                    onRemove={() => onMuteLearned(item)}
+                  />
+                </VStack>
+              ))}
+            </HStack>
+          </VStack>
+        ) : null}
+        {draft.autoLearnEnabled && learned.suggestedTopics.length > 0 ? (
+          <VStack gap={2} paddingBlockStart={2}>
+            <Text type="supporting">
+              Adjacent topics to expand your reading — click to add, or remove to mute.
+            </Text>
+            <HStack as="ul" gap={2} wrap="wrap">
+              {learned.suggestedTopics.map((item) => (
                 <VStack as="li" key={item._id}>
                   <Token
                     label={item.label}

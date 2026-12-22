@@ -133,7 +133,7 @@ export function discoverFeedLinks(html: string, baseUrl: string): string[] {
     }
 
     const rawHref = (el.getAttribute("href") ?? "").trim();
-    if (!rawHref) {
+    if (!rawHref || /\.opml(?:$|[?#])/i.test(rawHref)) {
       continue;
     }
 
@@ -513,6 +513,26 @@ async function handleHtmlSource(
     }
   }
 
+  if (kind === "aggregator") {
+    const htmlItems = filterRecentItems(
+      extractAggregatorHtmlItems(html, source.url),
+      cutoff,
+    );
+    if (htmlItems.length >= 3) {
+      return {
+        items: htmlItems,
+        update: {
+          url: source.url,
+          kind,
+          ...(clearFeedUrl ? { feedUrl: null } : {}),
+          lastFetchedAt: now,
+          itemCount: htmlItems.length,
+        },
+        feedless: false,
+      };
+    }
+  }
+
   return {
     items: [],
     update: {
@@ -830,6 +850,180 @@ function childText(parent: XmlElementLike, tagNames: string[]): string | undefin
     }
   }
   return undefined;
+}
+
+const MAX_HTML_AGGREGATOR_ITEMS = 60;
+
+const AGGREGATOR_NON_ARTICLE_EXT =
+  /\.(?:opml|xml|rss|atom|json|png|jpe?g|gif|webp|svg|ico|css|js|woff2?|ttf|eot|mp4|webm|mp3|zip)$/i;
+
+const AGGREGATOR_NOISE_LABEL =
+  /^(?:comments?|discuss|discussion|read more|more|source|link|via|permalink|share|hide|save|flag|favorite|subscribe|sign in|log in|\d+\s*(?:comments?|points?|pts?))$/i;
+
+const AGGREGATOR_META_CLASS =
+  /\b(?:source|site|sitebit|author|domain|byline|meta|tag|tags|badge|category|breadcrumb|share|social)\b/i;
+
+const AGGREGATOR_TITLE_CLASS =
+  /\b(?:title|titleline|headline|story|post|article)\b/i;
+
+const DATE_HEADING_PATTERN =
+  /^(?:(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*,?\s+)?(?:(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+\d{1,2},?\s+\d{4}|\d{1,2}\s+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?,?\s+\d{4}|\d{4}-\d{2}-\d{2})$/i;
+
+export function extractAggregatorHtmlItems(
+  html: string,
+  sourceUrl: string,
+): FeedCandidate[] {
+  if (!html || !/<a\b/i.test(html)) {
+    return [];
+  }
+
+  const sourceHost = hostFromUrl(sourceUrl);
+  const { document } = parseHTML(html);
+  const root =
+    document.querySelector("main, [role='main']") ??
+    document.body ??
+    document.documentElement;
+  if (!root) {
+    return [];
+  }
+
+  const items: FeedCandidate[] = [];
+  const seen = new Set<string>();
+  let currentDate: number | undefined;
+
+  for (const el of Array.from(root.querySelectorAll("h1, h2, h3, h4, time, a[href]"))) {
+    const tag = el.tagName.toUpperCase();
+    if (hasChromeAncestor(el)) {
+      continue;
+    }
+
+    if (tag === "TIME") {
+      const parsed = parseHeadingOrTimeDate(
+        el.getAttribute("datetime") ?? el.textContent ?? "",
+      );
+      if (parsed !== undefined) {
+        currentDate = parsed;
+      }
+      continue;
+    }
+
+    if (tag === "H1" || tag === "H2" || tag === "H3" || tag === "H4") {
+      const parsed = parseHeadingOrTimeDate(el.textContent ?? "");
+      if (parsed !== undefined) {
+        currentDate = parsed;
+      }
+      continue;
+    }
+
+    if (items.length >= MAX_HTML_AGGREGATOR_ITEMS) {
+      break;
+    }
+
+    const href = (el.getAttribute("href") ?? "").trim();
+    if (
+      !href ||
+      href.startsWith("#") ||
+      href.startsWith("mailto:") ||
+      href.startsWith("javascript:")
+    ) {
+      continue;
+    }
+
+    const resolved = resolveNormalizedUrl(href, sourceUrl);
+    if (
+      !resolved ||
+      resolved.host === sourceHost ||
+      NON_CONTENT_HOSTS.has(resolved.host) ||
+      seen.has(resolved.url)
+    ) {
+      continue;
+    }
+
+    if (isAggregatorMetaAnchor(el)) {
+      continue;
+    }
+
+    const parsedUrl = new URL(resolved.url);
+    if (AGGREGATOR_NON_ARTICLE_EXT.test(parsedUrl.pathname)) {
+      continue;
+    }
+    const pathSegments = parsedUrl.pathname.split("/").filter(Boolean);
+    if (pathSegments.length === 0 && !parsedUrl.search) {
+      continue;
+    }
+
+    const rawTitle = cleanFeedTitle(el.textContent ?? "");
+    if (!rawTitle || rawTitle.length < 8 || AGGREGATOR_NOISE_LABEL.test(rawTitle)) {
+      continue;
+    }
+    // Skip links whose text is just a bare hostname/URL.
+    if (/^https?:\/\//i.test(rawTitle) || /^[a-z0-9.-]+\.[a-z]{2,}$/i.test(rawTitle)) {
+      continue;
+    }
+
+    seen.add(resolved.url);
+    items.push({
+      url: resolved.url,
+      host: resolved.host,
+      title: rawTitle,
+      sourceUrl,
+      ...(currentDate !== undefined ? { publishedAt: currentDate } : {}),
+    });
+  }
+
+  return items;
+}
+
+function isAggregatorMetaAnchor(anchor: Element): boolean {
+  const selfClass = anchor.getAttribute("class") ?? "";
+  if (AGGREGATOR_TITLE_CLASS.test(selfClass)) {
+    return false;
+  }
+  if (AGGREGATOR_META_CLASS.test(selfClass)) {
+    return true;
+  }
+  let parent = anchor.parentElement;
+  let depth = 0;
+  while (parent && depth < 3) {
+    const cls = parent.getAttribute("class") ?? "";
+    if (AGGREGATOR_TITLE_CLASS.test(cls)) {
+      return false;
+    }
+    if (AGGREGATOR_META_CLASS.test(cls)) {
+      return true;
+    }
+    parent = parent.parentElement;
+    depth += 1;
+  }
+  return false;
+}
+
+function parseHeadingOrTimeDate(raw: string): number | undefined {
+  const cleaned = cleanDisplayText(raw);
+  if (!cleaned || cleaned.length > 48) {
+    return undefined;
+  }
+  // ISO timestamp with time component (from <time datetime="...">)
+  if (/^\d{4}-\d{2}-\d{2}T/.test(cleaned)) {
+    const ts = Date.parse(cleaned);
+    return Number.isFinite(ts) ? ts : undefined;
+  }
+  if (!DATE_HEADING_PATTERN.test(cleaned)) {
+    return undefined;
+  }
+  // Parse calendar date at 12:00 UTC so local timezone offsets don't shift days.
+  const isoMatch = cleaned.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (isoMatch) {
+    const ts = Date.UTC(
+      Number(isoMatch[1]),
+      Number(isoMatch[2]) - 1,
+      Number(isoMatch[3]),
+      12,
+    );
+    return Number.isFinite(ts) ? ts : undefined;
+  }
+  const ts = Date.parse(`${cleaned} 12:00:00 UTC`);
+  return Number.isFinite(ts) ? ts : undefined;
 }
 
 function extractMainPageLinks(html: string, baseUrl: string): string[] {

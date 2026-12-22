@@ -421,6 +421,10 @@ function ReaderArticle({
   useReadingObserver(article._id, bodyRef, onProgress);
   const showOriginal = !article.url.startsWith("urn:reader:");
   const originalLabel = hostOf(article.url) ?? article.url;
+  const isBrief =
+    article.origin === "brief" ||
+    article.url.startsWith("urn:reader:brief:") ||
+    Boolean(provenance);
 
   // Apply and cleanly unwrap DOM <mark> highlights around the memoized markdown tree.
   useLayoutEffect(() => {
@@ -640,7 +644,7 @@ function ReaderArticle({
         onClick={handleArticleClick}
         onKeyDown={handleArticleKeyDown}
       >
-        <ArticleMarkdown body={article.bodyHtml} />
+        <ArticleMarkdown body={article.bodyHtml} formatBrief={isBrief} />
       </article>
 
       {activePopover && popoverKey ? (

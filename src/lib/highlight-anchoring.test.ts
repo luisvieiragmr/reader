@@ -52,6 +52,22 @@ describe("resolveHighlightRange", () => {
       "one.\n\nParagraph two",
     );
   });
+
+  test("matches quotes spanning a sentence boundary split into separate paragraphs", () => {
+    const article = createArticle(
+      "<p>First sentence ends here.</p><p>Second sentence starts here.</p>",
+    );
+    const { fullText } = collectTextNodes(article);
+    const resolved = resolveHighlightRange(fullText, {
+      quote: "ends here. Second sentence",
+      startOffset: 15,
+      endOffset: 41,
+    });
+    expect(resolved).not.toBeNull();
+    expect(fullText.slice(resolved!.start, resolved!.end)).toBe(
+      "ends here.Second sentence",
+    );
+  });
 });
 
 describe("buildDisjointSegments", () => {
