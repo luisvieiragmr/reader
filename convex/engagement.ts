@@ -3,6 +3,7 @@ import { v } from "convex/values";
 import { recordSignal } from "./activity";
 import { enqueueLearningCandidate } from "./learning";
 import { requireUserId } from "./lib/auth";
+import { touchUserActivity } from "./settings";
 
 const FINISH_PROGRESS = 80;
 const FINISH_DWELL_MS = 20_000;
@@ -69,6 +70,7 @@ export const record = mutation({
         maxProgress: args.maxProgress,
         updatedAt: now,
       });
+      await touchUserActivity(ctx, userId, now);
       if (signal) {
         await recordSignal(ctx, signal);
         if (args.maxProgress >= FINISH_PROGRESS && dwellMs >= FINISH_DWELL_MS) {
@@ -102,6 +104,7 @@ export const record = mutation({
       maxProgress: nextMaxProgress,
       updatedAt: now,
     });
+    await touchUserActivity(ctx, userId, now);
     if (signal) {
       await recordSignal(ctx, signal);
       if (!wasFinished && isNowFinished) {

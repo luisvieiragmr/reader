@@ -1,7 +1,23 @@
+import type {
+  BriefAccent,
+  BriefExplainerResolved,
+} from "../../shared/brief-illustrations";
+import type { SearchCollection } from "../../shared/content-chunker";
+import type { FusionExplain, TypedSubQuery } from "../../shared/hybrid-search";
 import type { SourceKind, SourceLink } from "../../shared/settings";
 import type { BriefFormat, BriefSlot } from "../../shared/research-subject";
 
-export type { BriefFormat, BriefSlot, SourceKind, SourceLink };
+export type {
+  BriefAccent,
+  BriefExplainerResolved,
+  BriefFormat,
+  BriefSlot,
+  FusionExplain,
+  SearchCollection,
+  SourceKind,
+  SourceLink,
+  TypedSubQuery,
+};
 
 export class ApiError extends Error {
   readonly status: number;
@@ -46,6 +62,69 @@ export type LearnedInterestsSnapshot = {
   muted: LearnedInterest[];
 };
 
+export type PreferencePatchInput = {
+  topics?: string[];
+  addTopics?: string[];
+  removeTopics?: string[];
+  urls?: string[];
+  addUrls?: string[];
+  removeUrls?: string[];
+  enabled?: boolean;
+  briefsEnabled?: boolean;
+  autoLearnEnabled?: boolean;
+};
+
+export type InterestAction =
+  | "set_learned"
+  | "set_adjacent"
+  | "pin"
+  | "mute"
+  | "unmute"
+  | "remove";
+
+export type InterestOperation = {
+  action: InterestAction;
+  id?: string;
+  kind?: "topic" | "source";
+  value?: string;
+  feedUrl?: string;
+  rationale?: string;
+  origin?: "reading" | "adjacent";
+};
+
+export type AppliedInterestOutcome = {
+  action: InterestAction;
+  kind: "topic" | "source";
+  label: string;
+  status: "active" | "suggested" | "muted" | "pinned" | "removed";
+  id?: string;
+};
+
+export type ReadingPreferencesProfile = Preferences & {
+  learned: {
+    topics: LearnedInterest[];
+    sources: LearnedInterest[];
+  };
+  adjacent: {
+    topics: LearnedInterest[];
+    sources: LearnedInterest[];
+  };
+  muted: LearnedInterest[];
+  limits: {
+    maxTopics: number;
+    maxTopicLength: number;
+    maxSources: number;
+    maxActiveLearnedTopics: number;
+    maxActiveLearnedSources: number;
+    maxSuggestedPerKind: number;
+  };
+};
+
+export type InterestOperationsResponse = {
+  applied: AppliedInterestOutcome[];
+  preferences: ReadingPreferencesProfile;
+};
+
 export type XConnectionStatus = {
   connected: true;
   xUserId: string;
@@ -82,6 +161,9 @@ export type ArticleDetail = ArticleSummary & {
   userId?: string;
   bodyHtml: string;
   origin?: "saved" | "found" | "brief" | "bookmark";
+  introArtAlt?: string;
+  briefAccent?: BriefAccent;
+  briefVisuals?: BriefExplainerResolved[];
 };
 
 export type FindSummary = {
@@ -119,7 +201,8 @@ export type ArticleHighlight = {
   _id: string;
   _creationTime: number;
   userId?: string;
-  articleId: string;
+  articleId?: string;
+  magazinePieceId?: string;
   quote: string;
   prefix?: string;
   suffix?: string;
@@ -129,18 +212,113 @@ export type ArticleHighlight = {
   updatedAt: number;
 };
 
+export type MagazinePieceHighlights = {
+  pieceId: string;
+  highlights: ArticleHighlight[];
+};
+
+export type DevMagazineCronControl = {
+  available: boolean;
+  enabled: boolean;
+};
+
 export type SavedHighlight = ArticleHighlight & {
   articleTitle: string;
   articleUrl: string;
   articleSource?: string;
   articleAuthor?: string;
   articleImageUrl?: string;
+  magazineIssueNumber?: number;
+  magazinePieceSlug?: string;
 };
+
+export type LibrarySearchHit = {
+  chunkId: string;
+  sourceKey: string;
+  collection: SearchCollection;
+  articleId?: string;
+  magazinePieceId?: string;
+  magazineIssueNumber?: number;
+  magazinePieceSlug?: string;
+  highlightId?: string;
+  title: string;
+  heading?: string;
+  author?: string;
+  sourceLabel?: string;
+  url?: string;
+  href: string;
+  snippet: string;
+  anchorText: string;
+  context: string;
+  score: number;
+  matchedChunkCount: number;
+  publishedAt?: number;
+  explain?: FusionExplain;
+};
+
+export type LibrarySearchResponse = {
+  results: LibrarySearchHit[];
+  usedVector: boolean;
+  fallbackUsed: boolean;
+};
+
+export type LibraryStatus = {
+  indexedDocuments: Record<SearchCollection, number>;
+  pendingJobs: number;
+  failedJobs: number;
+  embeddingVersion: string;
+  topics: string[];
+  learnedTopics: string[];
+  topSources: string[];
+};
+
+export type ArticleSlice = {
+  id: string;
+  articleId?: string;
+  magazinePieceId?: string;
+  magazineIssueNumber?: number;
+  magazinePieceSlug?: string;
+  title: string;
+  url?: string;
+  author?: string;
+  source?: string;
+  collection: SearchCollection;
+  publishedAt?: number;
+  wordCount: number;
+  readProgress?: number;
+  startLine: number;
+  endLine: number;
+  totalLines: number;
+  truncated: boolean;
+  content: string;
+  highlights: Array<{
+    id: string;
+    quote: string;
+    color?: string;
+  }>;
+};
+
+export type RelatedDocument = {
+  sourceKey: string;
+  collection: SearchCollection;
+  articleId?: string;
+  magazinePieceId?: string;
+  magazineIssueNumber?: number;
+  magazinePieceSlug?: string;
+  title: string;
+  sourceLabel?: string;
+  score: number;
+};
+
+export type SessionTokenGetter = (options?: {
+  skipCache?: boolean;
+}) => Promise<string | null>;
 
 export async function readerApi<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(path, {
     ...init,
     cache: "no-store",
+    credentials: init?.credentials ?? "same-origin",
     headers: {
       ...(init?.body ? { "Content-Type": "application/json" } : {}),
       ...init?.headers,
@@ -159,4 +337,33 @@ export async function readerApi<T>(path: string, init?: RequestInit): Promise<T>
     throw new ApiError(message, response.status);
   }
   return data as T;
+}
+
+/**
+ * Ensures Clerk's client session cookie is ready before calling a cookie-authenticated
+ * API route, and refreshes the session token once via `skipCache: true` if a POST/API
+ * request hits a transient 401 right after sign-in (Clerk middleware only handshakes
+ * or refreshes expired cookies on GET navigations).
+ */
+export async function readerApiWithAuthRetry<T>(
+  path: string,
+  init: RequestInit | undefined,
+  getToken: SessionTokenGetter,
+): Promise<T> {
+  const initialToken = await getToken().catch(() => null);
+  if (!initialToken) {
+    throw new ApiError("Not authenticated", 401);
+  }
+  try {
+    return await readerApi<T>(path, init);
+  } catch (error) {
+    if (!(error instanceof ApiError) || error.status !== 401) {
+      throw error;
+    }
+    const refreshedToken = await getToken({ skipCache: true }).catch(() => null);
+    if (!refreshedToken) {
+      throw error;
+    }
+    return await readerApi<T>(path, init);
+  }
 }

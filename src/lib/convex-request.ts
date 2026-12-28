@@ -103,7 +103,9 @@ export function errorResponse(error: unknown, fallback: string): Response {
     const status =
       message === "Preferences already exist."
         ? 409
-        : message === "Preferences not found."
+        : message === "Preferences not found." ||
+            message === "Learned interest not found." ||
+            message === "Muted interest not found."
           ? 404
           : 400;
     return Response.json({ error: message }, { status });

@@ -1,8 +1,8 @@
 /// <reference types="vite/client" />
 import { convexTest } from "convex-test";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import schema from "./schema";
-import { api } from "./_generated/api";
+import { api, internal } from "./_generated/api";
 
 const modules = import.meta.glob("./**/*.ts");
 
@@ -148,5 +148,198 @@ describe("highlights", () => {
         endOffset: 5,
       }),
     ).rejects.toThrow("Invalid highlight range.");
+  });
+
+  test("supports magazine piece highlights, syncs article-backed pieces, and isolates users", async () => {
+    vi.useFakeTimers();
+    const t = convexTest(schema, modules);
+    const issuer = "https://clerk.example.com";
+    const userA = t.withIdentity({
+      issuer,
+      subject: "user_a",
+      tokenIdentifier: `${issuer}|user_a`,
+    });
+    const userB = t.withIdentity({
+      issuer,
+      subject: "user_b",
+      tokenIdentifier: `${issuer}|user_b`,
+    });
+
+    const articleId = await userA.mutation(api.articles.save, sampleArticle);
+    const issue = await userA.mutation(api.magazine.requestIssueGeneration, {});
+
+    await t.mutation(internal.magazine.savePieces, {
+      issueId: issue.issueId,
+      userId: `${issuer}|user_a`,
+      pieces: [
+        {
+          position: 0,
+          slug: "commissioned-essay",
+          kind: "commissioned",
+          title: "Weekend Essay on Craft",
+          bodyHtml: "Careful tools invite careful thought over time.",
+          wordCount: 7,
+        },
+        {
+          position: 1,
+          slug: "saved-piece",
+          kind: "saved",
+          articleId,
+          title: sampleArticle.title,
+          byline: sampleArticle.author,
+          sourceLabel: sampleArticle.source,
+          sourceUrl: sampleArticle.url,
+          bodyHtml: sampleArticle.bodyHtml,
+          wordCount: sampleArticle.wordCount,
+        },
+        {
+          position: 2,
+          slug: "marginalia",
+          kind: "marginalia",
+          title: "Marginalia",
+          bodyHtml: "",
+          wordCount: 4,
+          highlights: [
+            {
+              quote: "Already highlighted passage",
+              articleTitle: "Old Article",
+            },
+          ],
+        },
+      ],
+    });
+
+    const loadedIssue = await userA.query(api.magazine.getIssue, {
+      issueNumber: issue.issueNumber,
+    });
+    const commissioned = loadedIssue!.pieces.find(
+      (p) => p.kind === "commissioned",
+    )!;
+    const savedPiece = loadedIssue!.pieces.find((p) => p.kind === "saved")!;
+    const marginalia = loadedIssue!.pieces.find(
+      (p) => p.kind === "marginalia",
+    )!;
+
+    // Cannot highlight marginalia or another user's magazine piece.
+    await expect(
+      userA.mutation(api.highlights.createForMagazinePiece, {
+        pieceId: marginalia._id,
+        quote: "Already highlighted",
+        startOffset: 0,
+        endOffset: 19,
+      }),
+    ).rejects.toThrow("Magazine piece not found");
+
+    await expect(
+      userB.mutation(api.highlights.createForMagazinePiece, {
+        pieceId: commissioned._id,
+        quote: "Careful tools",
+        startOffset: 0,
+        endOffset: 13,
+      }),
+    ).rejects.toThrow("Magazine piece not found");
+
+    // Highlight created on commissioned piece (no articleId).
+    const commissionedHl = await userA.mutation(
+      api.highlights.createForMagazinePiece,
+      {
+        pieceId: commissioned._id,
+        quote: "Careful tools invite careful thought",
+        startOffset: 0,
+        endOffset: 36,
+        color: "green",
+      },
+    );
+    expect(commissionedHl.magazinePieceId).toBe(commissioned._id);
+    expect(commissionedHl.articleId).toBeUndefined();
+    expect(commissionedHl.color).toBe("green");
+
+    // Deduplicates identical span on commissioned piece and updates color.
+    const commissionedDeduped = await userA.mutation(
+      api.highlights.createForMagazinePiece,
+      {
+        pieceId: commissioned._id,
+        quote: "Careful tools invite careful thought",
+        startOffset: 0,
+        endOffset: 36,
+        color: "pink",
+      },
+    );
+    expect(commissionedDeduped._id).toBe(commissionedHl._id);
+    expect(commissionedDeduped.color).toBe("pink");
+
+    // Highlight created on article-backed magazine piece syncs to article highlights.
+    const syncedHl = await userA.mutation(
+      api.highlights.createForMagazinePiece,
+      {
+        pieceId: savedPiece._id,
+        quote: "The quiet room",
+        startOffset: 0,
+        endOffset: 14,
+        color: "blue",
+      },
+    );
+    expect(syncedHl.articleId).toBe(articleId);
+    expect(syncedHl.magazinePieceId).toBeUndefined();
+
+    // Highlight created via article reader also appears in magazine issue query.
+    const readerHl = await userA.mutation(api.highlights.create, {
+      articleId,
+      quote: "think clearly",
+      startOffset: 31,
+      endOffset: 44,
+      color: "yellow",
+    });
+
+    const byIssue = await userA.query(api.highlights.listByMagazineIssue, {
+      issueId: issue.issueId,
+    });
+    expect(byIssue).toHaveLength(2); // marginalia excluded
+    expect(
+      byIssue.find((entry) => entry.pieceId === commissioned._id)?.highlights.map(
+        (h) => h._id,
+      ),
+    ).toEqual([commissionedHl._id]);
+    expect(
+      byIssue.find((entry) => entry.pieceId === savedPiece._id)?.highlights.map(
+        (h) => h._id,
+      ),
+    ).toEqual([syncedHl._id, readerHl._id]);
+
+    // User B cannot read User A's magazine highlights.
+    expect(
+      await userB.query(api.highlights.listByMagazineIssue, {
+        issueId: issue.issueId,
+      }),
+    ).toEqual([]);
+
+    // Saved highlights list includes commissioned magazine highlight with issue metadata.
+    const savedList = await userA.query(api.highlights.list, {});
+    const savedCommissioned = savedList.find(
+      (item) => item._id === commissionedHl._id,
+    );
+    expect(savedCommissioned).toMatchObject({
+      magazinePieceId: commissioned._id,
+      magazineIssueNumber: issue.issueNumber,
+      magazinePieceSlug: "commissioned-essay",
+      articleTitle: "Weekend Essay on Craft",
+      articleSource: "Queue Issue 01",
+      color: "pink",
+    });
+
+    // Future magazine generation context handles magazine-piece highlights safely.
+    const nextIssue = await userA.mutation(api.magazine.requestIssueGeneration, {});
+    const context = await t.query(internal.magazine.prepareGenerationContext, {
+      issueId: nextIssue.issueId,
+    });
+    expect(
+      context?.highlights.some(
+        (h) =>
+          h.quote === "Careful tools invite careful thought" &&
+          h.articleTitle === "Weekend Essay on Craft",
+      ),
+    ).toBe(true);
+
+    vi.useRealTimers();
   });
 });

@@ -1,5 +1,13 @@
 import { expect, test } from "vitest";
-import { nextRunAtForSave, normalizeSources, normalizeTopics } from "./settings";
+import {
+  COLLECT_INACTIVE_INTERVAL_MS,
+  COLLECT_INACTIVITY_THRESHOLD_MS,
+  COLLECT_INTERVAL_MS,
+  collectIntervalForActivity,
+  nextRunAtForSave,
+  normalizeSources,
+  normalizeTopics,
+} from "./settings";
 
 test("topics trim, split on commas, and ignore duplicates", () => {
   const result = normalizeTopics(["  AI, TypeScript ", "typescript", "Node.js"]);
@@ -103,4 +111,22 @@ test("nextRunAtForSave resets to now when topics, sources, or changed flag diffe
   expect(
     nextRunAtForSave(previous, { enabled: false, changed: true }, 500),
   ).toBeNull();
+});
+
+test("collectIntervalForActivity uses 4h when active within 2 days and 24h after 2 days or when unknown", () => {
+  const now = Date.parse("2026-12-24T12:00:00Z");
+
+  expect(COLLECT_INACTIVITY_THRESHOLD_MS).toBe(2 * 24 * 60 * 60 * 1000);
+  expect(collectIntervalForActivity(now - 60_000, now)).toBe(COLLECT_INTERVAL_MS);
+  expect(
+    collectIntervalForActivity(now - COLLECT_INACTIVITY_THRESHOLD_MS + 1, now),
+  ).toBe(COLLECT_INTERVAL_MS);
+  expect(
+    collectIntervalForActivity(now - COLLECT_INACTIVITY_THRESHOLD_MS, now),
+  ).toBe(COLLECT_INACTIVE_INTERVAL_MS);
+  expect(
+    collectIntervalForActivity(now - COLLECT_INACTIVITY_THRESHOLD_MS - 3600_000, now),
+  ).toBe(COLLECT_INACTIVE_INTERVAL_MS);
+  expect(collectIntervalForActivity(null, now)).toBe(COLLECT_INACTIVE_INTERVAL_MS);
+  expect(collectIntervalForActivity(undefined, now)).toBe(COLLECT_INACTIVE_INTERVAL_MS);
 });

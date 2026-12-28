@@ -1,11 +1,13 @@
 import { mutation, query } from "./_generated/server";
-import type { MutationCtx } from "./_generated/server";
+import type { MutationCtx, QueryCtx } from "./_generated/server";
 import { v } from "convex/values";
 import { recordSignal } from "./activity";
 import { enqueueLearningCandidate } from "./learning";
 import { requireUserId } from "./lib/auth";
 import { articleDoc, articleSummary } from "./lib/validators";
-import type { Id } from "./_generated/dataModel";
+import { enqueueIndexingJob } from "./searchIndex";
+import { touchUserActivity } from "./settings";
+import type { Doc, Id } from "./_generated/dataModel";
 
 export const saveFields = {
   url: v.string(),
@@ -83,19 +85,92 @@ function mergeOrigin(existing: Origin | undefined, incoming: Origin): Origin {
   return "found";
 }
 
-function toSummary(row: {
-  _id: Id<"articles">;
-  _creationTime: number;
-  userId?: string;
-  url: string;
-  title: string;
-  author?: string;
-  source?: string;
-  publishedAt?: number;
-  excerpt?: string;
-  imageUrl?: string;
-  wordCount: number;
-}) {
+async function resolveArticleImageUrl(
+  ctx: QueryCtx,
+  row: Pick<Doc<"articles">, "imageUrl" | "introArtStorageId">,
+): Promise<string | undefined> {
+  if (row.introArtStorageId) {
+    const signed = await ctx.storage.getUrl(row.introArtStorageId);
+    if (signed) {
+      return signed;
+    }
+  }
+  return row.imageUrl;
+}
+
+async function resolveArticleDetail(ctx: QueryCtx, row: Doc<"articles">) {
+  const imageUrl = await resolveArticleImageUrl(ctx, row);
+  let briefVisuals:
+    | Array<
+        | {
+            kind: "graphic";
+            afterHeading: string;
+            graphic: Extract<
+              NonNullable<Doc<"articles">["briefVisuals"]>[number],
+              { kind: "graphic" }
+            >["graphic"];
+          }
+        | {
+            kind: "plate";
+            afterHeading: string;
+            title: string;
+            caption: string;
+            alt: string;
+            imageUrl: string;
+          }
+      >
+    | undefined;
+
+  if (row.briefVisuals && row.briefVisuals.length > 0) {
+    const resolved = await Promise.all(
+      row.briefVisuals.map(async (visual) => {
+        if (visual.kind === "graphic") {
+          return visual;
+        }
+        const signed = await ctx.storage.getUrl(visual.storageId);
+        if (!signed) {
+          return null;
+        }
+        return {
+          kind: "plate" as const,
+          afterHeading: visual.afterHeading,
+          title: visual.title,
+          caption: visual.caption,
+          alt: visual.alt,
+          imageUrl: signed,
+        };
+      }),
+    );
+    const filtered = resolved.filter(
+      (item): item is NonNullable<typeof item> => item !== null,
+    );
+    if (filtered.length > 0) {
+      briefVisuals = filtered;
+    }
+  }
+
+  return {
+    _id: row._id,
+    _creationTime: row._creationTime,
+    ...(row.userId !== undefined ? { userId: row.userId } : {}),
+    url: row.url,
+    title: row.title,
+    ...(row.author !== undefined ? { author: row.author } : {}),
+    ...(row.source !== undefined ? { source: row.source } : {}),
+    ...(row.publishedAt !== undefined ? { publishedAt: row.publishedAt } : {}),
+    ...(row.excerpt !== undefined ? { excerpt: row.excerpt } : {}),
+    ...(imageUrl !== undefined ? { imageUrl } : {}),
+    ...(row.introArtAlt !== undefined ? { introArtAlt: row.introArtAlt } : {}),
+    ...(row.briefAccent !== undefined ? { briefAccent: row.briefAccent } : {}),
+    ...(briefVisuals !== undefined ? { briefVisuals } : {}),
+    bodyHtml: row.bodyHtml,
+    wordCount: row.wordCount,
+    ...(row.origin !== undefined ? { origin: row.origin } : {}),
+  };
+}
+
+async function toSummary(ctx: QueryCtx, row: Doc<"articles">) {
+  const imageUrl = await resolveArticleImageUrl(ctx, row);
   return {
     _id: row._id,
     _creationTime: row._creationTime,
@@ -106,7 +181,7 @@ function toSummary(row: {
     source: row.source,
     publishedAt: row.publishedAt,
     excerpt: row.excerpt,
-    imageUrl: row.imageUrl,
+    imageUrl,
     wordCount: row.wordCount,
   };
 }
@@ -132,10 +207,10 @@ export const list = query({
         .order("desc")
         .take(100),
     ]);
-    return [...savedRows, ...legacyRows]
+    const sorted = [...savedRows, ...legacyRows]
       .sort((a, b) => b._creationTime - a._creationTime)
-      .slice(0, 100)
-      .map(toSummary);
+      .slice(0, 100);
+    return await Promise.all(sorted.map((row) => toSummary(ctx, row)));
   },
 });
 
@@ -151,7 +226,7 @@ export const listBookmarks = query({
       )
       .order("desc")
       .take(100);
-    return rows.map(toSummary);
+    return await Promise.all(rows.map((row) => toSummary(ctx, row)));
   },
 });
 
@@ -164,7 +239,7 @@ export const get = query({
     if (!article || article.userId !== userId) {
       return null;
     }
-    return article;
+    return await resolveArticleDetail(ctx, article);
   },
 });
 
@@ -173,12 +248,13 @@ export const getByUrl = query({
   returns: v.union(articleDoc, v.null()),
   handler: async (ctx, args) => {
     const userId = await requireUserId(ctx);
-    return await ctx.db
+    const article = await ctx.db
       .query("articles")
       .withIndex("by_user_and_url", (q) =>
         q.eq("userId", userId).eq("url", args.url),
       )
       .unique();
+    return article ? await resolveArticleDetail(ctx, article) : null;
   },
 });
 
@@ -199,10 +275,19 @@ export async function saveArticleForUser(
     maxProgress: 0,
     now,
   });
+  if (origin === "saved") {
+    await touchUserActivity(ctx, userId, now);
+  }
   await enqueueLearningCandidate(ctx, {
     userId,
     articleId: id,
     reason: "saved",
+    now,
+  });
+  await enqueueIndexingJob(ctx, {
+    userId,
+    targetKind: "article",
+    articleId: id,
     now,
   });
   return id;
@@ -230,6 +315,7 @@ export async function promoteArticleToSaved(
     maxProgress: 0,
     now,
   });
+  await touchUserActivity(ctx, userId, now);
   if (article.origin !== "brief") {
     await enqueueLearningCandidate(ctx, {
       userId,
@@ -238,6 +324,12 @@ export async function promoteArticleToSaved(
       now,
     });
   }
+  await enqueueIndexingJob(ctx, {
+    userId,
+    targetKind: "article",
+    articleId: article._id,
+    now,
+  });
   return article._id;
 }
 
@@ -281,7 +373,7 @@ export const latestBrief = query({
       )
       .order("desc")
       .take(1);
-    return brief ? toSummary(brief) : null;
+    return brief ? await toSummary(ctx, brief) : null;
   },
 });
 
@@ -311,8 +403,9 @@ export const recentBriefs = query({
       if (run?.feedback === "dismissed") {
         continue;
       }
+      const summary = await toSummary(ctx, row);
       visible.push({
-        ...toSummary(row),
+        ...summary,
         ...(run?.domain ? { domain: run.domain } : {}),
         ...(run?.slot ? { slot: run.slot } : {}),
         ...(run?.format ? { format: run.format } : {}),
@@ -347,8 +440,9 @@ export const listBriefs = query({
         )
         .order("desc")
         .take(1);
+      const summary = await toSummary(ctx, row);
       results.push({
-        ...toSummary(row),
+        ...summary,
         ...(run?.domain ? { domain: run.domain } : {}),
         ...(run?.slot ? { slot: run.slot } : {}),
         ...(run?.format ? { format: run.format } : {}),

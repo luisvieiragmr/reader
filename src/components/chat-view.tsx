@@ -21,15 +21,35 @@ const firstQuestion = "What do you want to read about?";
 
 type SearchHit = {
   id: string;
+  href?: string;
   title: string;
+  collection?: string;
   author?: string;
   source?: string;
+  heading?: string;
+  snippet?: string;
+  context?: string;
+  score?: number;
 };
 
 type ChatTools = {
   searchQueue: {
-    input: { query: string };
+    input: {
+      query: string;
+      searches?: Array<{ type: "lex" | "vec" | "hyde"; query: string }>;
+      collections?: string[];
+      limit?: number;
+    };
     output: { matches: SearchHit[] } | { error: string };
+  };
+  readArticle: {
+    input: {
+      articleId?: string;
+      magazinePieceId?: string;
+      fromLine?: number;
+      maxLines?: number;
+    };
+    output: { id: string; title: string; content: string } | { error: string };
   };
   savePreferences: {
     input: { topics: string[]; urls: string[]; enabled: boolean };
@@ -64,7 +84,7 @@ export function ChatView({
               <ChatComposer
                 placeholder={
                   onboarded
-                    ? "Search the queue or update what you read"
+                    ? "Ask about your library, highlights, or topics"
                     : "Answer in a sentence"
                 }
                 onSubmit={(value) => {
@@ -92,7 +112,10 @@ export function ChatView({
               density="compact"
               isStreaming={status === "streaming"}
               emptyState={
-                <Text>Search your queue, or tell me what to change.</Text>
+                <Text>
+                  Ask anything across your saved articles, bookmarks, briefs, and
+                  highlights—or update what you follow.
+                </Text>
               }
             >
               {showIntro ? (
@@ -138,7 +161,7 @@ function assistantHasVisibleReply(message: ChatUiMessage | undefined): boolean {
     if (part.type === "text") {
       return part.text.trim().length > 0;
     }
-    return part.type === "tool-searchQueue";
+    return part.type === "tool-searchQueue" || part.type === "tool-readArticle";
   });
 }
 
@@ -184,13 +207,24 @@ function renderPart(
     ];
   }
 
+  if (part.type === "tool-readArticle") {
+    if (part.state !== "output-available") {
+      return [
+        <ChatMessageBubble key={`${message.id}-read-${index}`} variant="ghost">
+          <Text>Reading passage…</Text>
+        </ChatMessageBubble>,
+      ];
+    }
+    return [];
+  }
+
   if (part.type !== "tool-searchQueue") {
     return [];
   }
   if (part.state !== "output-available") {
     return [
       <ChatMessageBubble key={`${message.id}-search-${index}`} variant="ghost">
-        <Text>Searching the queue…</Text>
+        <Text>Searching your library…</Text>
       </ChatMessageBubble>,
     ];
   }
@@ -204,16 +238,20 @@ function renderPart(
       width="100%"
     >
       <List density="compact" hasDividers>
-        {part.output.matches.map((hit) => (
-          <ListItem
-            key={hit.id}
-            label={hit.title}
-            description={
-              [hit.author, hit.source].filter(Boolean).join(" · ") || undefined
-            }
-            href={`/read/${hit.id}`}
-          />
-        ))}
+        {part.output.matches.map((hit) => {
+          const meta =
+            hit.context ||
+            [hit.author, hit.source].filter(Boolean).join(" · ");
+          const description = [meta, hit.snippet].filter(Boolean).join(" — ");
+          return (
+            <ListItem
+              key={`${hit.id}-${hit.heading ?? ""}`}
+              label={hit.title}
+              description={description || undefined}
+              href={hit.href ?? `/read/${hit.id}`}
+            />
+          );
+        })}
       </List>
     </ChatMessageBubble>,
   ];

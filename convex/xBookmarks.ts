@@ -14,6 +14,11 @@ import {
 } from "../shared/x-bookmarks";
 import { saveArticleForUser, saveFields } from "./articles";
 import { requireUserId } from "./lib/auth";
+import {
+  deleteSourceFromIndex,
+  enqueueIndexingJob,
+  sourceKeyFor,
+} from "./searchIndex";
 
 const CLAIM_BATCH = 12;
 
@@ -527,6 +532,11 @@ export const replaceFallbackBookmark = internalMutation({
 
     if (existingWithUrl && existingWithUrl._id !== stub._id) {
       await ctx.db.delete("articles", stub._id);
+      await deleteSourceFromIndex(
+        ctx,
+        args.userId,
+        sourceKeyFor("article", stub._id),
+      );
       return true;
     }
 
@@ -540,6 +550,11 @@ export const replaceFallbackBookmark = internalMutation({
       imageUrl: args.article.imageUrl,
       bodyHtml: args.article.bodyHtml,
       wordCount: args.article.wordCount,
+    });
+    await enqueueIndexingJob(ctx, {
+      userId: args.userId,
+      targetKind: "article",
+      articleId: stub._id,
     });
     return true;
   },

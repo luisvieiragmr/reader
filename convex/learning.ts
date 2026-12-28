@@ -17,6 +17,8 @@ import {
   MAX_ACTIVE_LEARNED_SOURCES,
   MAX_ACTIVE_LEARNED_TOPICS,
   normalizeInterestKey,
+  PROMOTE_MIN_DISTINCT_DAYS,
+  PROMOTE_MIN_EVIDENCE,
   RETIRE_SCORE_THRESHOLD,
   SAVED_EVIDENCE_WEIGHT,
   type LearnedInterestState,
@@ -25,8 +27,10 @@ import { normalizeDomainSlug } from "../shared/research-subject";
 import { utcDayKey } from "../shared/research-signals";
 import {
   MAX_SOURCES,
+  MAX_TOPIC_LENGTH,
   MAX_TOPICS,
   normalizeSourceUrl,
+  normalizeTopic,
   normalizeTopics,
   type SourceLink,
 } from "../shared/settings";
@@ -42,6 +46,9 @@ const SUGGESTED_TTL_MS = 14 * 24 * 60 * 60 * 1000;
 const MAX_SUGGESTED_PER_KIND = 5;
 const ADJACENT_PREF_SCAN = 50;
 const ADJACENT_CLAIM_BATCH = 4;
+const MAX_INTEREST_OPERATIONS = 25;
+const MAX_RATIONALE_LENGTH = 120;
+const MANUAL_ACTIVE_BASE_SCORE = 3.5;
 
 type ReadCtx = QueryCtx | MutationCtx;
 
@@ -607,63 +614,140 @@ async function upsertLearnedInterest(
   });
 }
 
+async function readLearnedList(ctx: ReadCtx, userId: string) {
+  const [activeRows, suggestedRows, mutedRows] = await Promise.all([
+    ctx.db
+      .query("learnedInterests")
+      .withIndex("by_user_and_status", (q) =>
+        q.eq("userId", userId).eq("status", "active"),
+      )
+      .take(LEARNED_LIST_LIMIT),
+    ctx.db
+      .query("learnedInterests")
+      .withIndex("by_user_and_status", (q) =>
+        q.eq("userId", userId).eq("status", "suggested"),
+      )
+      .take(LEARNED_LIST_LIMIT),
+    ctx.db
+      .query("learnedInterests")
+      .withIndex("by_user_and_status", (q) =>
+        q.eq("userId", userId).eq("status", "muted"),
+      )
+      .take(LEARNED_LIST_LIMIT),
+  ]);
+
+  const sortedActive = [...activeRows].sort(
+    (a, b) => b.score - a.score || b.lastSeenAt - a.lastSeenAt,
+  );
+  const sortedSuggested = [...suggestedRows].sort(
+    (a, b) => b.lastUpdatedAt - a.lastUpdatedAt,
+  );
+  const sortedMuted = [...mutedRows].sort(
+    (a, b) => b.lastUpdatedAt - a.lastUpdatedAt,
+  );
+
+  return {
+    topics: sortedActive
+      .filter((row) => row.kind === "topic")
+      .slice(0, MAX_ACTIVE_LEARNED_TOPICS)
+      .map(toLearnedItem),
+    sources: sortedActive
+      .filter((row) => row.kind === "source")
+      .slice(0, MAX_ACTIVE_LEARNED_SOURCES)
+      .map(toLearnedItem),
+    suggestedTopics: sortedSuggested
+      .filter((row) => row.kind === "topic")
+      .slice(0, MAX_SUGGESTED_PER_KIND)
+      .map(toLearnedItem),
+    suggestedSources: sortedSuggested
+      .filter((row) => row.kind === "source")
+      .slice(0, MAX_SUGGESTED_PER_KIND)
+      .map(toLearnedItem),
+    muted: sortedMuted.map(toLearnedItem),
+  };
+}
+
 export const list = query({
   args: {},
   returns: learnedListResult,
   handler: async (ctx) => {
     const userId = await requireUserId(ctx);
-    const [activeRows, suggestedRows, mutedRows] = await Promise.all([
-      ctx.db
-        .query("learnedInterests")
-        .withIndex("by_user_and_status", (q) =>
-          q.eq("userId", userId).eq("status", "active"),
-        )
-        .take(LEARNED_LIST_LIMIT),
-      ctx.db
-        .query("learnedInterests")
-        .withIndex("by_user_and_status", (q) =>
-          q.eq("userId", userId).eq("status", "suggested"),
-        )
-        .take(LEARNED_LIST_LIMIT),
-      ctx.db
-        .query("learnedInterests")
-        .withIndex("by_user_and_status", (q) =>
-          q.eq("userId", userId).eq("status", "muted"),
-        )
-        .take(LEARNED_LIST_LIMIT),
-    ]);
-
-    const sortedActive = [...activeRows].sort(
-      (a, b) => b.score - a.score || b.lastSeenAt - a.lastSeenAt,
-    );
-    const sortedSuggested = [...suggestedRows].sort(
-      (a, b) => b.lastUpdatedAt - a.lastUpdatedAt,
-    );
-    const sortedMuted = [...mutedRows].sort(
-      (a, b) => b.lastUpdatedAt - a.lastUpdatedAt,
-    );
-
-    return {
-      topics: sortedActive
-        .filter((row) => row.kind === "topic")
-        .slice(0, MAX_ACTIVE_LEARNED_TOPICS)
-        .map(toLearnedItem),
-      sources: sortedActive
-        .filter((row) => row.kind === "source")
-        .slice(0, MAX_ACTIVE_LEARNED_SOURCES)
-        .map(toLearnedItem),
-      suggestedTopics: sortedSuggested
-        .filter((row) => row.kind === "topic")
-        .slice(0, MAX_SUGGESTED_PER_KIND)
-        .map(toLearnedItem),
-      suggestedSources: sortedSuggested
-        .filter((row) => row.kind === "source")
-        .slice(0, MAX_SUGGESTED_PER_KIND)
-        .map(toLearnedItem),
-      muted: sortedMuted.map(toLearnedItem),
-    };
+    return await readLearnedList(ctx, userId);
   },
 });
+
+async function pinLearnedRow(
+  ctx: MutationCtx,
+  userId: string,
+  row: Doc<"learnedInterests">,
+  now: number,
+): Promise<void> {
+  if (row.kind === "topic") {
+    const preferences = await ctx.db
+      .query("preferences")
+      .withIndex("by_user", (q) => q.eq("userId", userId))
+      .unique();
+    const existingTopics = preferences?.topics ?? [];
+    const parsed = normalizeTopics([...existingTopics, row.label]);
+    if (!parsed.ok) {
+      throw new ConvexError(parsed.error);
+    }
+    if (parsed.topics.length > MAX_TOPICS) {
+      throw new ConvexError(`Add at most ${MAX_TOPICS} topics.`);
+    }
+    if (preferences) {
+      await ctx.db.patch("preferences", preferences._id, {
+        topics: parsed.topics,
+        ...(preferences.enabled ? { nextRunAt: now } : {}),
+      });
+    } else {
+      await ctx.db.insert("preferences", {
+        userId,
+        topics: parsed.topics,
+        enabled: false,
+        autoLearnEnabled: true,
+        nextRunAt: null,
+      });
+    }
+  } else {
+    const normalized = normalizeSourceUrl(
+      row.sourceUrl ?? `https://${row.key}/`,
+    );
+    if (!normalized.ok) {
+      throw new ConvexError(normalized.error);
+    }
+    const existingSources = await ctx.db
+      .query("sources")
+      .withIndex("by_user_and_position", (q) => q.eq("userId", userId))
+      .take(MAX_SOURCES + 8);
+    const alreadyExists = existingSources.some(
+      (source) =>
+        source.url === normalized.source.url ||
+        source.host === normalized.source.host,
+    );
+    if (!alreadyExists) {
+      if (existingSources.length >= MAX_SOURCES) {
+        throw new ConvexError(`Add at most ${MAX_SOURCES} links.`);
+      }
+      await ctx.db.insert("sources", {
+        userId,
+        url: normalized.source.url,
+        host: normalized.source.host,
+        position: existingSources.length,
+        ...(row.feedUrl ? { feedUrl: row.feedUrl } : {}),
+      });
+    }
+    const preferences = await ctx.db
+      .query("preferences")
+      .withIndex("by_user", (q) => q.eq("userId", userId))
+      .unique();
+    if (preferences?.enabled) {
+      await ctx.db.patch("preferences", preferences._id, { nextRunAt: now });
+    }
+  }
+
+  await ctx.db.delete("learnedInterests", row._id);
+}
 
 export const pin = mutation({
   args: { id: v.id("learnedInterests") },
@@ -674,72 +758,7 @@ export const pin = mutation({
     if (!row || row.userId !== userId) {
       throw new ConvexError("Learned interest not found.");
     }
-    const now = Date.now();
-    if (row.kind === "topic") {
-      const preferences = await ctx.db
-        .query("preferences")
-        .withIndex("by_user", (q) => q.eq("userId", userId))
-        .unique();
-      const existingTopics = preferences?.topics ?? [];
-      const parsed = normalizeTopics([...existingTopics, row.label]);
-      if (!parsed.ok) {
-        throw new ConvexError(parsed.error);
-      }
-      if (parsed.topics.length > MAX_TOPICS) {
-        throw new ConvexError(`Add at most ${MAX_TOPICS} topics.`);
-      }
-      if (preferences) {
-        await ctx.db.patch("preferences", preferences._id, {
-          topics: parsed.topics,
-          ...(preferences.enabled ? { nextRunAt: now } : {}),
-        });
-      } else {
-        await ctx.db.insert("preferences", {
-          userId,
-          topics: parsed.topics,
-          enabled: false,
-          autoLearnEnabled: true,
-          nextRunAt: null,
-        });
-      }
-    } else {
-      const normalized = normalizeSourceUrl(
-        row.sourceUrl ?? `https://${row.key}/`,
-      );
-      if (!normalized.ok) {
-        throw new ConvexError(normalized.error);
-      }
-      const existingSources = await ctx.db
-        .query("sources")
-        .withIndex("by_user_and_position", (q) => q.eq("userId", userId))
-        .take(MAX_SOURCES + 8);
-      const alreadyExists = existingSources.some(
-        (source) =>
-          source.url === normalized.source.url ||
-          source.host === normalized.source.host,
-      );
-      if (!alreadyExists) {
-        if (existingSources.length >= MAX_SOURCES) {
-          throw new ConvexError(`Add at most ${MAX_SOURCES} links.`);
-        }
-        await ctx.db.insert("sources", {
-          userId,
-          url: normalized.source.url,
-          host: normalized.source.host,
-          position: existingSources.length,
-          ...(row.feedUrl ? { feedUrl: row.feedUrl } : {}),
-        });
-      }
-      const preferences = await ctx.db
-        .query("preferences")
-        .withIndex("by_user", (q) => q.eq("userId", userId))
-        .unique();
-      if (preferences?.enabled) {
-        await ctx.db.patch("preferences", preferences._id, { nextRunAt: now });
-      }
-    }
-
-    await ctx.db.delete("learnedInterests", row._id);
+    await pinLearnedRow(ctx, userId, row, Date.now());
     return null;
   },
 });
@@ -772,6 +791,577 @@ export const unmute = mutation({
     }
     await ctx.db.delete("learnedInterests", row._id);
     return null;
+  },
+});
+
+const interestKindValidator = v.union(v.literal("topic"), v.literal("source"));
+const interestActionValidator = v.union(
+  v.literal("set_learned"),
+  v.literal("set_adjacent"),
+  v.literal("pin"),
+  v.literal("mute"),
+  v.literal("unmute"),
+  v.literal("remove"),
+);
+
+const interestOperationValidator = v.object({
+  action: interestActionValidator,
+  id: v.optional(v.string()),
+  kind: v.optional(interestKindValidator),
+  value: v.optional(v.string()),
+  feedUrl: v.optional(v.string()),
+  rationale: v.optional(v.string()),
+  origin: v.optional(v.union(v.literal("reading"), v.literal("adjacent"))),
+});
+
+const appliedInterestOutcomeValidator = v.object({
+  action: interestActionValidator,
+  kind: interestKindValidator,
+  label: v.string(),
+  status: v.union(
+    v.literal("active"),
+    v.literal("suggested"),
+    v.literal("muted"),
+    v.literal("pinned"),
+    v.literal("removed"),
+  ),
+  id: v.optional(v.id("learnedInterests")),
+});
+
+function parseTopicValue(raw: string): { key: string; label: string } {
+  const label = normalizeTopic(raw);
+  if (!label) {
+    throw new ConvexError("Enter a topic.");
+  }
+  if (label.includes(",")) {
+    throw new ConvexError("Provide one topic per operation.");
+  }
+  if (label.length > MAX_TOPIC_LENGTH) {
+    throw new ConvexError(
+      `Topics must be ${MAX_TOPIC_LENGTH} characters or fewer.`,
+    );
+  }
+  const key = normalizeInterestKey(label);
+  if (!key) {
+    throw new ConvexError("Enter a valid topic.");
+  }
+  return { key, label };
+}
+
+function parseSourceValue(
+  raw: string,
+  rawFeedUrl?: string,
+): {
+  key: string;
+  label: string;
+  sourceUrl: string;
+  feedUrlProvided: boolean;
+  feedUrl?: string;
+} {
+  const parsed = normalizeSourceUrl(raw);
+  if (!parsed.ok) {
+    throw new ConvexError(parsed.error);
+  }
+  let feedUrlProvided = false;
+  let feedUrl: string | undefined;
+  if (rawFeedUrl !== undefined) {
+    feedUrlProvided = true;
+    const trimmed = rawFeedUrl.trim();
+    if (trimmed) {
+      const parsedFeed = normalizeSourceUrl(trimmed);
+      if (!parsedFeed.ok) {
+        throw new ConvexError(parsedFeed.error);
+      }
+      feedUrl = parsedFeed.source.url;
+    }
+  }
+  return {
+    key: parsed.source.host,
+    label: parsed.source.host,
+    sourceUrl: parsed.source.url,
+    feedUrlProvided,
+    feedUrl,
+  };
+}
+
+function parseRationale(raw?: string): {
+  provided: boolean;
+  value?: string;
+} {
+  if (raw === undefined) {
+    return { provided: false };
+  }
+  const cleaned = raw.replace(/\s+/g, " ").trim().slice(0, MAX_RATIONALE_LENGTH);
+  return { provided: true, value: cleaned || undefined };
+}
+
+async function resolveOwnedInterestById(
+  ctx: MutationCtx,
+  userId: string,
+  rawId: string,
+): Promise<Doc<"learnedInterests">> {
+  const normalizedId = ctx.db.normalizeId("learnedInterests", rawId);
+  if (!normalizedId) {
+    throw new ConvexError("Learned interest not found.");
+  }
+  const row = await ctx.db.get("learnedInterests", normalizedId);
+  if (!row || row.userId !== userId) {
+    throw new ConvexError("Learned interest not found.");
+  }
+  return row;
+}
+
+async function resolveExistingInterest(
+  ctx: MutationCtx,
+  userId: string,
+  op: {
+    id?: string;
+    kind?: "topic" | "source";
+    value?: string;
+  },
+): Promise<Doc<"learnedInterests"> | null> {
+  if (op.id !== undefined) {
+    const row = await resolveOwnedInterestById(ctx, userId, op.id);
+    if (op.kind !== undefined && op.kind !== row.kind) {
+      throw new ConvexError("Operation kind does not match existing interest.");
+    }
+    return row;
+  }
+  if (!op.kind || !op.value?.trim()) {
+    throw new ConvexError("Provide either `id` or both `kind` and `value`.");
+  }
+  const key =
+    op.kind === "topic"
+      ? parseTopicValue(op.value).key
+      : parseSourceValue(op.value).key;
+  return await ctx.db
+    .query("learnedInterests")
+    .withIndex("by_user_and_kind_and_key", (q) =>
+      q.eq("userId", userId).eq("kind", op.kind!).eq("key", key),
+    )
+    .unique();
+}
+
+async function assertNotInManualPreferences(
+  ctx: MutationCtx,
+  userId: string,
+  kind: "topic" | "source",
+  key: string,
+  label: string,
+): Promise<void> {
+  if (kind === "topic") {
+    const preferences = await ctx.db
+      .query("preferences")
+      .withIndex("by_user", (q) => q.eq("userId", userId))
+      .unique();
+    const hasManual = (preferences?.topics ?? []).some(
+      (topic) => normalizeInterestKey(topic) === key,
+    );
+    if (hasManual) {
+      throw new ConvexError(`Topic "${label}" is already in manual topics.`);
+    }
+    return;
+  }
+  const sources = await ctx.db
+    .query("sources")
+    .withIndex("by_user_and_position", (q) => q.eq("userId", userId))
+    .take(MAX_SOURCES + 8);
+  const hasManual = sources.some(
+    (source) => source.host.toLowerCase() === key,
+  );
+  if (hasManual) {
+    throw new ConvexError(`Source "${label}" is already in manual sources.`);
+  }
+}
+
+async function removeFromManualPreferences(
+  ctx: MutationCtx,
+  userId: string,
+  kind: "topic" | "source",
+  key: string,
+): Promise<void> {
+  if (kind === "topic") {
+    const preferences = await ctx.db
+      .query("preferences")
+      .withIndex("by_user", (q) => q.eq("userId", userId))
+      .unique();
+    if (!preferences) {
+      return;
+    }
+    const nextTopics = preferences.topics.filter(
+      (topic) => normalizeInterestKey(topic) !== key,
+    );
+    if (nextTopics.length !== preferences.topics.length) {
+      await ctx.db.patch("preferences", preferences._id, {
+        topics: nextTopics,
+      });
+    }
+    return;
+  }
+  const sources = await ctx.db
+    .query("sources")
+    .withIndex("by_user_and_position", (q) => q.eq("userId", userId))
+    .take(MAX_SOURCES + 8);
+  const kept: Doc<"sources">[] = [];
+  let removedAny = false;
+  for (const source of sources) {
+    if (source.host.toLowerCase() === key) {
+      await ctx.db.delete("sources", source._id);
+      removedAny = true;
+    } else {
+      kept.push(source);
+    }
+  }
+  if (removedAny) {
+    for (const [position, source] of kept.entries()) {
+      if (source.position !== position) {
+        await ctx.db.patch("sources", source._id, { position });
+      }
+    }
+  }
+}
+
+async function activeScoreForPromotion(
+  ctx: MutationCtx,
+  userId: string,
+  kind: "topic" | "source",
+  existing: Doc<"learnedInterests"> | null,
+): Promise<number> {
+  const base = Math.max(existing?.score ?? 0, MANUAL_ACTIVE_BASE_SCORE);
+  const activeRows = await ctx.db
+    .query("learnedInterests")
+    .withIndex("by_user_and_kind_and_status", (q) =>
+      q.eq("userId", userId).eq("kind", kind).eq("status", "active"),
+    )
+    .take(LEARNED_LIST_LIMIT);
+  const others = activeRows
+    .filter((row) => !existing || row._id !== existing._id)
+    .sort((a, b) => b.score - a.score || b.lastSeenAt - a.lastSeenAt);
+  const cap =
+    kind === "topic" ? MAX_ACTIVE_LEARNED_TOPICS : MAX_ACTIVE_LEARNED_SOURCES;
+  if (others.length < cap) {
+    return base;
+  }
+  const floorRow = others[cap - 1];
+  return floorRow
+    ? Math.max(base, Number((floorRow.score + 0.25).toFixed(4)))
+    : base;
+}
+
+export const applyOperations = mutation({
+  args: {
+    operations: v.array(interestOperationValidator),
+  },
+  returns: v.object({
+    applied: v.array(appliedInterestOutcomeValidator),
+    learned: learnedListResult,
+  }),
+  handler: async (ctx, args) => {
+    const userId = await requireUserId(ctx);
+    if (args.operations.length === 0) {
+      throw new ConvexError("Provide at least one operation.");
+    }
+    if (args.operations.length > MAX_INTEREST_OPERATIONS) {
+      throw new ConvexError(
+        `Apply at most ${MAX_INTEREST_OPERATIONS} operations at a time.`,
+      );
+    }
+
+    const baseNow = Date.now();
+    const applied: Array<{
+      action:
+        | "set_learned"
+        | "set_adjacent"
+        | "pin"
+        | "mute"
+        | "unmute"
+        | "remove";
+      kind: "topic" | "source";
+      label: string;
+      status: "active" | "suggested" | "muted" | "pinned" | "removed";
+      id?: Id<"learnedInterests">;
+    }> = [];
+
+    for (const [index, op] of args.operations.entries()) {
+      const opNow = baseNow + index;
+      const dayKey = utcDayKey(opNow);
+      const rationale = parseRationale(op.rationale);
+
+      if (op.action === "pin") {
+        const row = await resolveExistingInterest(ctx, userId, op);
+        if (!row) {
+          throw new ConvexError("Learned interest not found.");
+        }
+        await pinLearnedRow(ctx, userId, row, opNow);
+        applied.push({
+          action: "pin",
+          kind: row.kind,
+          label: row.label,
+          status: "pinned",
+        });
+        continue;
+      }
+
+      if (op.action === "unmute") {
+        const row = await resolveExistingInterest(ctx, userId, op);
+        if (!row) {
+          throw new ConvexError("Muted interest not found.");
+        }
+        if (row.status !== "muted") {
+          throw new ConvexError(`"${row.label}" is not muted.`);
+        }
+        await ctx.db.delete("learnedInterests", row._id);
+        applied.push({
+          action: "unmute",
+          kind: row.kind,
+          label: row.label,
+          status: "removed",
+        });
+        continue;
+      }
+
+      if (op.action === "remove") {
+        const row = await resolveExistingInterest(ctx, userId, op);
+        if (!row) {
+          throw new ConvexError("Learned interest not found.");
+        }
+        await ctx.db.delete("learnedInterests", row._id);
+        applied.push({
+          action: "remove",
+          kind: row.kind,
+          label: row.label,
+          status: "removed",
+        });
+        continue;
+      }
+
+      if (op.action === "mute") {
+        let existing: Doc<"learnedInterests"> | null = null;
+        let kind: "topic" | "source";
+        let key: string;
+        let label: string;
+        let sourceUrl: string | undefined;
+        let feedUrlProvided = false;
+        let feedUrl: string | undefined;
+
+        if (op.id !== undefined) {
+          existing = await resolveOwnedInterestById(ctx, userId, op.id);
+          if (op.kind !== undefined && op.kind !== existing.kind) {
+            throw new ConvexError(
+              "Operation kind does not match existing interest.",
+            );
+          }
+          kind = existing.kind;
+          key = existing.key;
+          label = existing.label;
+          sourceUrl = existing.sourceUrl;
+        } else {
+          if (!op.kind || !op.value?.trim()) {
+            throw new ConvexError(
+              "Provide either `id` or both `kind` and `value`.",
+            );
+          }
+          kind = op.kind;
+          if (kind === "topic") {
+            const parsed = parseTopicValue(op.value);
+            key = parsed.key;
+            label = parsed.label;
+          } else {
+            const parsed = parseSourceValue(op.value, op.feedUrl);
+            key = parsed.key;
+            label = parsed.label;
+            sourceUrl = parsed.sourceUrl;
+            feedUrlProvided = parsed.feedUrlProvided;
+            feedUrl = parsed.feedUrl;
+          }
+          existing = await ctx.db
+            .query("learnedInterests")
+            .withIndex("by_user_and_kind_and_key", (q) =>
+              q.eq("userId", userId).eq("kind", kind).eq("key", key),
+            )
+            .unique();
+        }
+
+        let rowId: Id<"learnedInterests">;
+        if (existing) {
+          await ctx.db.patch("learnedInterests", existing._id, {
+            label,
+            status: "muted",
+            lastUpdatedAt: opNow,
+            ...(kind === "source" && sourceUrl ? { sourceUrl } : {}),
+            ...(kind === "source" && feedUrlProvided ? { feedUrl } : {}),
+            ...(rationale.provided ? { rationale: rationale.value } : {}),
+          });
+          rowId = existing._id;
+        } else {
+          rowId = await ctx.db.insert("learnedInterests", {
+            userId,
+            kind,
+            key,
+            label,
+            ...(kind === "source" && sourceUrl ? { sourceUrl } : {}),
+            ...(kind === "source" && feedUrl ? { feedUrl } : {}),
+            ...(rationale.value ? { rationale: rationale.value } : {}),
+            status: "muted",
+            score: 0,
+            evidenceCount: 0,
+            distinctDays: 0,
+            lastDayKey: dayKey,
+            lastSeenAt: opNow,
+            lastUpdatedAt: opNow,
+            sampleArticleIds: [],
+          });
+        }
+        await removeFromManualPreferences(ctx, userId, kind, key);
+        applied.push({
+          action: "mute",
+          kind,
+          label,
+          status: "muted",
+          id: rowId,
+        });
+        continue;
+      }
+
+      // set_learned | set_adjacent
+      const targetStatus: "active" | "suggested" =
+        op.action === "set_learned" ? "active" : "suggested";
+      let existing: Doc<"learnedInterests"> | null = null;
+      let kind: "topic" | "source";
+      let key: string;
+      let label: string;
+      let sourceUrl: string | undefined;
+      let feedUrlProvided = false;
+      let feedUrl: string | undefined;
+
+      if (op.id !== undefined) {
+        existing = await resolveOwnedInterestById(ctx, userId, op.id);
+        if (op.kind !== undefined && op.kind !== existing.kind) {
+          throw new ConvexError(
+            "Operation kind does not match existing interest.",
+          );
+        }
+        kind = existing.kind;
+        if (kind === "topic") {
+          const parsed = parseTopicValue(op.value ?? existing.label);
+          if (parsed.key !== existing.key) {
+            throw new ConvexError(
+              "Cannot change the key of an existing interest by ID; remove it and add a new one.",
+            );
+          }
+          key = parsed.key;
+          label = parsed.label;
+        } else {
+          const parsed = parseSourceValue(
+            op.value ?? existing.sourceUrl ?? `https://${existing.key}/`,
+            op.feedUrl,
+          );
+          if (parsed.key !== existing.key) {
+            throw new ConvexError(
+              "Cannot change the host of an existing source by ID; remove it and add a new one.",
+            );
+          }
+          key = parsed.key;
+          label = parsed.label;
+          sourceUrl = parsed.sourceUrl;
+          feedUrlProvided = parsed.feedUrlProvided;
+          feedUrl = parsed.feedUrl;
+        }
+      } else {
+        if (!op.kind || !op.value?.trim()) {
+          throw new ConvexError(
+            "Provide either `id` or both `kind` and `value`.",
+          );
+        }
+        kind = op.kind;
+        if (kind === "topic") {
+          const parsed = parseTopicValue(op.value);
+          key = parsed.key;
+          label = parsed.label;
+        } else {
+          const parsed = parseSourceValue(op.value, op.feedUrl);
+          key = parsed.key;
+          label = parsed.label;
+          sourceUrl = parsed.sourceUrl;
+          feedUrlProvided = parsed.feedUrlProvided;
+          feedUrl = parsed.feedUrl;
+        }
+        existing = await ctx.db
+          .query("learnedInterests")
+          .withIndex("by_user_and_kind_and_key", (q) =>
+            q.eq("userId", userId).eq("kind", kind).eq("key", key),
+          )
+          .unique();
+      }
+
+      await assertNotInManualPreferences(ctx, userId, kind, key, label);
+
+      const origin: "reading" | "adjacent" =
+        op.origin ?? (targetStatus === "suggested" ? "adjacent" : "reading");
+      const score =
+        targetStatus === "active"
+          ? await activeScoreForPromotion(ctx, userId, kind, existing)
+          : existing?.status === "suggested"
+            ? existing.score
+            : 1;
+      const evidenceCount =
+        targetStatus === "active"
+          ? Math.max(existing?.evidenceCount ?? 0, PROMOTE_MIN_EVIDENCE)
+          : (existing?.evidenceCount ?? 0);
+      const distinctDays =
+        targetStatus === "active"
+          ? Math.max(existing?.distinctDays ?? 0, PROMOTE_MIN_DISTINCT_DAYS)
+          : (existing?.distinctDays ?? 0);
+
+      let rowId: Id<"learnedInterests">;
+      if (existing) {
+        await ctx.db.patch("learnedInterests", existing._id, {
+          label,
+          origin,
+          status: targetStatus,
+          score,
+          evidenceCount,
+          distinctDays,
+          lastDayKey: dayKey,
+          lastSeenAt: opNow,
+          lastUpdatedAt: opNow,
+          ...(kind === "source" && sourceUrl ? { sourceUrl } : {}),
+          ...(kind === "source" && feedUrlProvided ? { feedUrl } : {}),
+          ...(rationale.provided ? { rationale: rationale.value } : {}),
+        });
+        rowId = existing._id;
+      } else {
+        rowId = await ctx.db.insert("learnedInterests", {
+          userId,
+          kind,
+          key,
+          label,
+          origin,
+          status: targetStatus,
+          score,
+          evidenceCount,
+          distinctDays,
+          lastDayKey: dayKey,
+          lastSeenAt: opNow,
+          lastUpdatedAt: opNow,
+          sampleArticleIds: [],
+          ...(kind === "source" && sourceUrl ? { sourceUrl } : {}),
+          ...(kind === "source" && feedUrl ? { feedUrl } : {}),
+          ...(rationale.value ? { rationale: rationale.value } : {}),
+        });
+      }
+
+      applied.push({
+        action: op.action,
+        kind,
+        label,
+        status: targetStatus,
+        id: rowId,
+      });
+    }
+
+    const learned = await readLearnedList(ctx, userId);
+    return { applied, learned };
   },
 });
 

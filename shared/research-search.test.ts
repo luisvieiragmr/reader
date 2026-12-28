@@ -24,15 +24,18 @@ test("buildResearchQueryConfig preserves clean base SYSTEM_PROMPT and objective 
   });
   expect(config.query).toBe("AI agent tool failure recovery");
   expect(config.systemPrompt).toBe(SYSTEM_PROMPT);
-  expect(config.systemPrompt).toContain("Five to eight sections");
+  expect(config.systemPrompt).toContain("3 to 6 organic sections");
   expect(config.systemPrompt).toContain("logical paragraphs");
-  expect(config.systemPrompt).toContain("No preamble.");
-  expect(config.paragraphGuidance).toContain("Three to five logical paragraphs");
+  expect(config.systemPrompt).toContain("never use formulaic or boilerplate headings");
+  expect(config.systemPrompt).toContain("No preamble or meta-commentary.");
+  expect(config.systemPrompt).toContain("never refer to the user, the reader");
+  expect(config.paragraphGuidance).toContain("Logical, well-paced paragraphs");
   expect(config.objective).toContain('"AI agent tool failure recovery"');
-  expect(config.objective).not.toContain("ALREADY read");
+  expect(config.objective).not.toContain("Baseline coverage already accounted for");
+  expect(config.objective).not.toMatch(/\b(?:the reader|the user|already read)\b/i);
 });
 
-test("buildResearchQueryConfig embeds already-read supportArticles, topics, and recentSubjects", () => {
+test("buildResearchQueryConfig embeds baseline supportArticles, topics, and recentSubjects as silent editorial constraints", () => {
   const supportArticles: SupportArticleContext[] = [
     {
       title: "Laravel AI SDK 1.4 Lets Agents Recover From Tool Failures",
@@ -63,7 +66,8 @@ test("buildResearchQueryConfig embeds already-read supportArticles, topics, and 
     recentSubjects: ["AI agent evaluation benchmarks", "  "],
   });
 
-  expect(config.objective).toContain("ALREADY read");
+  expect(config.objective).toContain("Baseline coverage already accounted for");
+  expect(config.objective).not.toMatch(/\b(?:the reader|the user|already read)\b/i);
   expect(config.objective).toContain(
     '"Laravel AI SDK 1.4 Lets Agents Recover From Tool Failures" (GitHub — https://github.com/laravel/ai-sdk/releases/tag/v1.4.0)',
   );
@@ -78,8 +82,11 @@ test("buildResearchQueryConfig embeds already-read supportArticles, topics, and 
   expect(config.objective).toContain("AI agents, Developer tools");
 
   expect(config.systemPrompt.startsWith(SYSTEM_PROMPT)).toBe(true);
-  expect(config.systemPrompt).toContain("ALREADY read");
-  expect(config.systemPrompt).toContain("Build beyond what the reader already read");
+  expect(config.systemPrompt).toContain("Baseline coverage already accounted for");
+  expect(config.systemPrompt).toContain("silent editorial constraints");
+  expect(config.systemPrompt).toContain("Silently assume this baseline");
+  expect(config.systemPrompt).not.toContain("Reader context");
+  expect(config.systemPrompt).not.toContain("ALREADY read");
   expect(config.systemPrompt).toContain("structured retry policies");
   expect(config.systemPrompt).toContain("AI agent evaluation benchmarks");
   expect(config.systemPrompt).toContain("AI agents, Developer tools");
@@ -153,13 +160,17 @@ test("writeResearchArticle passes deep search config without excludeDomains and 
   expect(options.objective).toContain("https://github.com/laravel/ai-sdk");
   expect(options.systemPrompt).toContain("Laravel AI SDK 1.4");
   expect(options.systemPrompt).toContain("AI agent sandboxes");
+  expect(options.outputSchema.properties.lede.type).toBe("string");
   expect(options.outputSchema.properties.sections.items.required).toEqual([
-    "heading",
     "paragraphs",
   ]);
   expect(
     options.outputSchema.properties.sections.items.properties.paragraphs.type,
   ).toBe("array");
+  expect(
+    options.outputSchema.properties.sections.items.properties.paragraphs.items
+      .description,
+  ).toContain("no references to the user, reader, prior reading");
 
   expect(article.title).toBe(
     "Beyond Retries: How Agent Frameworks Handle Tool Failure",
@@ -195,7 +206,9 @@ test("buildResearchQueryConfig adapts systemPrompt, sectionGuidance, and objecti
     slot: "deepening",
   });
   expect(debate.format).toBe("debate_map");
-  expect(debate.systemPrompt).toContain("debate map");
+  expect(debate.systemPrompt).toContain("competing viewpoints");
+  expect(debate.systemPrompt).toContain("never use formulaic or boilerplate headings");
+  expect(debate.systemPrompt).toContain("never refer to the user, the reader");
   expect(debate.objective).toContain("opposing sides");
 
   const radar = buildResearchQueryConfig({
@@ -204,7 +217,8 @@ test("buildResearchQueryConfig adapts systemPrompt, sectionGuidance, and objecti
     slot: "topic_radar",
   });
   expect(radar.format).toBe("state_of_play");
-  expect(radar.systemPrompt).toContain("state-of-play");
+  expect(radar.systemPrompt).toContain("concretely shifted");
+  expect(radar.systemPrompt).toContain("never refer to the user, the reader");
   expect(radar.objective).toContain("last 30 to 90 days");
 
   const fieldNote = buildResearchQueryConfig({
@@ -213,8 +227,90 @@ test("buildResearchQueryConfig adapts systemPrompt, sectionGuidance, and objecti
     slot: "cross_pollination",
   });
   expect(fieldNote.format).toBe("field_note");
-  expect(fieldNote.systemPrompt).toContain("field note");
-  expect(fieldNote.sectionGuidance).toContain("Three to four concise sections");
-  expect(fieldNote.paragraphGuidance).toContain("Two to three concise, logical paragraphs");
+  expect(fieldNote.systemPrompt).toContain("standalone dispatch");
+  expect(fieldNote.systemPrompt).toContain("never refer to the user, the reader");
+  expect(fieldNote.sectionGuidance).toContain("One to three concise organic sections");
+  expect(fieldNote.paragraphGuidance).toContain("Crisp, well-paced paragraphs");
   expect(fieldNote.objective).toContain("intersection");
+});
+
+test("magazine_essay mode loosens essay structure, bans boilerplate headings, and embeds silent sibling context", async () => {
+  const config = buildResearchQueryConfig({
+    mode: "magazine_essay",
+    format: "field_note",
+    slot: "adjacent",
+    subject: "Input latency and tactile feel in handheld action games",
+    editorialAngle: "Explore how frame pacing and animation cancel windows shape game feel.",
+    siblingPieces: [
+      {
+        title: "The Verification Bill",
+        angle: "Code review bottlenecks under fast generation",
+        headings: [
+          "The bottleneck moved from writing to trusting",
+          "Where sources disagree",
+        ],
+      },
+      {
+        title: "Beating optimized CUDA by 18% with ordinary Rust",
+      },
+    ],
+  });
+
+  expect(config.mode).toBe("magazine_essay");
+  expect(config.systemPrompt).toContain("weekend magazine");
+  expect(config.systemPrompt).toContain("never use formulaic or boilerplate headings");
+  expect(config.systemPrompt).toContain("Where sources disagree");
+  expect(config.systemPrompt).toContain("The bottleneck moved from");
+  expect(config.systemPrompt).toContain("never refer to the user, the reader");
+  expect(config.systemPrompt).toContain("Companion pieces already appearing in this edition");
+  expect(config.systemPrompt).toContain('"The Verification Bill"');
+  expect(config.systemPrompt).toContain("The bottleneck moved from writing to trusting");
+  expect(config.systemPrompt).toContain("Beating optimized CUDA by 18% with ordinary Rust");
+  expect(config.systemPrompt).toContain("frame pacing and animation cancel windows");
+  expect(config.objective).toContain("Other articles appearing alongside this piece");
+  expect(config.objective).not.toMatch(/\b(?:the reader|the user|already read)\b/i);
+  expect(config.headingGuidance).toContain("Never use boilerplate headings");
+  expect(config.titleGuidance).toContain("avoid repetitive");
+
+  searchMock.mockResolvedValueOnce({
+    output: {
+      content: {
+        title: "Sixteen Milliseconds of Grace",
+        sections: [
+          {
+            heading: "Inside the cancel window",
+            paragraphs: [
+              "Frame budgets shape tactile trust [GDC Vault](https://gdcvault.com/talk/1).",
+            ],
+          },
+        ],
+      },
+      grounding: [
+        {
+          citations: [
+            {
+              url: "https://gdcvault.com/talk/1",
+              title: "GDC Input Feel",
+            },
+          ],
+        },
+      ],
+    },
+  });
+
+  await writeResearchArticle({
+    apiKey: "exa-test-key",
+    mode: "magazine_essay",
+    format: "deep_dive",
+    subject: "Input latency in handheld games",
+    editorialAngle: "Concrete mechanics of tactile responsiveness.",
+  });
+
+  const [, options] = searchMock.mock.calls[0];
+  expect(options.outputSchema.properties.title.description).toContain(
+    "magazine essay headline",
+  );
+  expect(
+    options.outputSchema.properties.sections.items.properties.heading.description,
+  ).toContain("Never use boilerplate headings");
 });

@@ -44,7 +44,7 @@ export function normalizeCitationUrl(raw: string): string | null {
   }
 }
 
-/** Exa deep search output: `{ title, sections: [{ heading, paragraphs | text }] }`. */
+/** Exa deep search output: `{ title, lede?, sections: [{ heading?, paragraphs | text }] }`. */
 export function articleFromResearch(args: {
   content: unknown;
   citations: ResearchCitation[];
@@ -57,22 +57,29 @@ export function articleFromResearch(args: {
     typeof record.title === "string"
       ? record.title.replace(/^#+\s*/, "").replace(/\s+/g, " ").trim()
       : "";
+  const lede = readLede(record.lede);
   const sections = readSections(record.sections);
   const sources = uniqueSources(args.citations);
-  if (!title || sections.length === 0 || sources.length === 0) {
+  if (!title || (!lede && sections.length === 0) || sources.length === 0) {
     return null;
   }
-  const prose = sections
-    .map((section) =>
+  const parts: string[] = [];
+  if (lede) {
+    parts.push(lede);
+  }
+  for (const section of sections) {
+    parts.push(
       section.heading
         ? `## ${section.heading}\n\n${section.text}`
         : section.text,
-    )
-    .join("\n\n");
+    );
+  }
+  const prose = parts.join("\n\n");
+  const openingText = lede || sections[0]?.text || "";
   return {
     title: title.slice(0, 180),
     body: withSources(prose, sources),
-    excerpt: plainText(sections[0].text).slice(0, 240),
+    excerpt: plainText(openingText).slice(0, 240),
     wordCount: plainText(prose).split(" ").filter(Boolean).length,
   };
 }
@@ -89,6 +96,16 @@ function asRecord(content: unknown): Record<string, unknown> | null {
     return null;
   }
   return content as Record<string, unknown>;
+}
+
+function readLede(value: unknown): string {
+  if (Array.isArray(value)) {
+    return readSectionBody(value, undefined, "");
+  }
+  if (typeof value === "string") {
+    return readSectionBody(undefined, value, "");
+  }
+  return "";
 }
 
 function readSections(value: unknown): Section[] {

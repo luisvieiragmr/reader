@@ -1,5 +1,16 @@
 import { defineSchema, defineTable } from "convex/server";
 import { v } from "convex/values";
+import {
+  briefAccentValidator,
+  briefExplainerStoredValidator,
+  editorialGraphicValidator,
+  magazineLetterValidator,
+  magazinePrintRoleValidator,
+  magazinePrintStatusValidator,
+  relatedDocumentValidator,
+  searchCollectionValidator,
+  searchTargetKindValidator,
+} from "./lib/validators";
 
 export default defineSchema({
   articles: defineTable({
@@ -12,6 +23,10 @@ export default defineSchema({
     publishedAt: v.optional(v.number()),
     excerpt: v.optional(v.string()),
     imageUrl: v.optional(v.string()),
+    introArtStorageId: v.optional(v.id("_storage")),
+    introArtAlt: v.optional(v.string()),
+    briefAccent: v.optional(briefAccentValidator),
+    briefVisuals: v.optional(v.array(briefExplainerStoredValidator)),
     bodyHtml: v.string(),
     wordCount: v.number(),
     // Missing means a saved article from before finds were extracted.
@@ -24,6 +39,7 @@ export default defineSchema({
       ),
     ),
   })
+    // eslint-disable-next-line @convex-dev/no-duplicate-indexes -- sorts user articles by _creationTime
     .index("by_user", ["userId"])
     .index("by_user_and_url", ["userId", "url"])
     .index("by_user_and_origin", ["userId", "origin"]),
@@ -49,10 +65,13 @@ export default defineSchema({
     briefsEnabled: v.optional(v.boolean()),
     autoLearnEnabled: v.optional(v.boolean()),
     nextRunAt: v.union(v.number(), v.null()),
+    lastActiveAt: v.optional(v.number()),
     lastAdjacentAt: v.optional(v.number()),
     // Legacy prod field; new writes omit it.
     cadence: v.optional(v.string()),
-  }).index("by_user", ["userId"]),
+  })
+    .index("by_user", ["userId"])
+    .index("by_enabled_and_nextRunAt", ["enabled", "nextRunAt"]),
 
   sources: defineTable({
     userId: v.string(),
@@ -95,6 +114,7 @@ export default defineSchema({
       v.literal("dismissed"),
     ),
   })
+    // eslint-disable-next-line @convex-dev/no-duplicate-indexes -- sorts user finds by _creationTime
     .index("by_user", ["userId"])
     .index("by_user_and_url", ["userId", "url"])
     .index("by_user_and_status", ["userId", "status"]),
@@ -264,10 +284,11 @@ export default defineSchema({
     .index("by_user_and_tweetId", ["userId", "tweetId"])
     .index("by_user_and_syncedAt", ["userId", "syncedAt"]),
 
-  // Passage highlights and optional notes created while reading an article.
+  // Passage highlights and optional notes created while reading an article or magazine piece.
   highlights: defineTable({
     userId: v.string(),
-    articleId: v.id("articles"),
+    articleId: v.optional(v.id("articles")),
+    magazinePieceId: v.optional(v.id("magazinePieces")),
     quote: v.string(),
     prefix: v.optional(v.string()),
     suffix: v.optional(v.string()),
@@ -285,7 +306,8 @@ export default defineSchema({
   })
     // eslint-disable-next-line @convex-dev/no-duplicate-indexes -- sorts all user highlights by _creationTime
     .index("by_user", ["userId"])
-    .index("by_user_and_article", ["userId", "articleId"]),
+    .index("by_user_and_article", ["userId", "articleId"])
+    .index("by_user_and_magazinePiece", ["userId", "magazinePieceId"]),
 
   // Weekly Friday magazine editions curated and illustrated per user.
   magazineIssues: defineTable({
@@ -312,6 +334,11 @@ export default defineSchema({
     coverPrompt: v.optional(v.string()),
     coverStorageId: v.optional(v.id("_storage")),
     coverAlt: v.optional(v.string()),
+    printLetter: v.optional(magazineLetterValidator),
+    openQuestions: v.optional(v.array(v.string())),
+    printStatus: v.optional(magazinePrintStatusValidator),
+    printPreparedAt: v.optional(v.number()),
+    printError: v.optional(v.string()),
     error: v.optional(v.string()),
     artError: v.optional(v.string()),
   })
@@ -342,6 +369,10 @@ export default defineSchema({
     artStorageId: v.optional(v.id("_storage")),
     artPrompt: v.optional(v.string()),
     artAlt: v.optional(v.string()),
+    printRole: v.optional(magazinePrintRoleValidator),
+    printDeck: v.optional(v.string()),
+    pullQuote: v.optional(v.string()),
+    graphic: v.optional(editorialGraphicValidator),
     highlights: v.optional(
       v.array(
         v.object({
@@ -355,4 +386,105 @@ export default defineSchema({
   })
     .index("by_issue_and_position", ["issueId", "position"])
     .index("by_user", ["userId"]),
+
+  // Deployment-wide runtime controls (used for dev-only cron toggles).
+  deploymentSettings: defineTable({
+    key: v.string(),
+    enabled: v.boolean(),
+    updatedAt: v.number(),
+  }).index("by_key", ["key"]),
+
+  // Chunk-level lexical (BM25) + vector index across articles, briefs, commissioned essays, and highlights.
+  searchChunks: defineTable({
+    userId: v.string(),
+    collection: searchCollectionValidator,
+    // Composite key `${userId}:${collection}` for Convex vectorSearch single-field filtering.
+    scopeKey: v.string(),
+    // Stable key `${targetKind}:${docId}` for idempotent replace/delete.
+    sourceKey: v.string(),
+    articleId: v.optional(v.id("articles")),
+    magazinePieceId: v.optional(v.id("magazinePieces")),
+    magazineIssueNumber: v.optional(v.number()),
+    magazinePieceSlug: v.optional(v.string()),
+    highlightId: v.optional(v.id("highlights")),
+    seq: v.number(),
+    startOffset: v.number(),
+    endOffset: v.number(),
+    title: v.string(),
+    heading: v.optional(v.string()),
+    author: v.optional(v.string()),
+    sourceLabel: v.optional(v.string()),
+    url: v.optional(v.string()),
+    text: v.string(),
+    searchText: v.string(),
+    anchorText: v.string(),
+    publishedAt: v.optional(v.number()),
+    contentHash: v.string(),
+    embeddingVersion: v.string(),
+    embedding: v.array(v.float64()),
+    indexedAt: v.number(),
+  })
+    .index("by_user_and_sourceKey", ["userId", "sourceKey"])
+    .index("by_user_and_collection", ["userId", "collection"])
+    .searchIndex("search_text", {
+      searchField: "searchText",
+      filterFields: ["userId", "collection"],
+    })
+    .vectorIndex("by_embedding", {
+      vectorField: "embedding",
+      dimensions: 1024,
+      filterFields: ["userId", "scopeKey"],
+    }),
+
+  // Document-level mean-pooled embeddings + precomputed reactive related links.
+  documentEmbeddings: defineTable({
+    userId: v.string(),
+    collection: searchCollectionValidator,
+    scopeKey: v.string(),
+    sourceKey: v.string(),
+    articleId: v.optional(v.id("articles")),
+    magazinePieceId: v.optional(v.id("magazinePieces")),
+    magazineIssueNumber: v.optional(v.number()),
+    magazinePieceSlug: v.optional(v.string()),
+    title: v.string(),
+    sourceLabel: v.optional(v.string()),
+    url: v.optional(v.string()),
+    publishedAt: v.optional(v.number()),
+    chunkCount: v.number(),
+    contentHash: v.string(),
+    embeddingVersion: v.string(),
+    embedding: v.array(v.float64()),
+    related: v.optional(v.array(relatedDocumentValidator)),
+    indexedAt: v.number(),
+  })
+    .index("by_user_and_sourceKey", ["userId", "sourceKey"])
+    .index("by_user_and_articleId", ["userId", "articleId"])
+    .index("by_user_and_collection", ["userId", "collection"])
+    .vectorIndex("by_embedding", {
+      vectorField: "embedding",
+      dimensions: 1024,
+      filterFields: ["userId", "scopeKey"],
+    }),
+
+  // Durable async queue of documents waiting to be chunked and embedded.
+  indexingJobs: defineTable({
+    userId: v.string(),
+    sourceKey: v.string(),
+    targetKind: searchTargetKindValidator,
+    articleId: v.optional(v.id("articles")),
+    magazinePieceId: v.optional(v.id("magazinePieces")),
+    highlightId: v.optional(v.id("highlights")),
+    status: v.union(
+      v.literal("pending"),
+      v.literal("processing"),
+      v.literal("failed"),
+    ),
+    attempts: v.number(),
+    lastError: v.optional(v.string()),
+    queuedAt: v.number(),
+    updatedAt: v.number(),
+  })
+    .index("by_user_and_sourceKey", ["userId", "sourceKey"])
+    .index("by_user_and_status", ["userId", "status"])
+    .index("by_status_and_queuedAt", ["status", "queuedAt"]),
 });

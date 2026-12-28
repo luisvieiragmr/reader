@@ -20,7 +20,9 @@ import {
   parsePreferences,
   readBriefProvenance,
   readBriefs,
+  readDevMagazineCronControl,
   saveFind,
+  setDevMagazineCronEnabled,
 } from "./reader-server";
 
 function mockConvex() {
@@ -312,6 +314,47 @@ describe("find actions and brief readers", () => {
     });
     expect(query).toHaveBeenCalledWith(api.research.briefProvenance, {
       articleId: "brief_1",
+    });
+  });
+});
+
+describe("dev magazine cron controls", () => {
+  const originalEnv = process.env.NODE_ENV;
+
+  afterEach(() => {
+    vi.stubEnv("NODE_ENV", originalEnv ?? "test");
+  });
+
+  test("returns null and rejects writes outside development", async () => {
+    vi.stubEnv("NODE_ENV", "production");
+    const { client, query, mutation } = mockConvex();
+
+    expect(await readDevMagazineCronControl(client)).toBeNull();
+    expect(query).not.toHaveBeenCalled();
+
+    await expect(setDevMagazineCronEnabled(client, false)).rejects.toThrow(
+      "Developer controls are only available in development.",
+    );
+    expect(mutation).not.toHaveBeenCalled();
+  });
+
+  test("reads and toggles dev magazine cron in development", async () => {
+    vi.stubEnv("NODE_ENV", "development");
+    const { client, query, mutation } = mockConvex();
+    query.mockResolvedValueOnce({ available: true, enabled: true });
+    mutation.mockResolvedValueOnce({ enabled: false });
+
+    expect(await readDevMagazineCronControl(client)).toEqual({
+      available: true,
+      enabled: true,
+    });
+    expect(query).toHaveBeenCalledWith(api.magazine.getDevCronControl, {});
+
+    expect(await setDevMagazineCronEnabled(client, false)).toEqual({
+      enabled: false,
+    });
+    expect(mutation).toHaveBeenCalledWith(api.magazine.setDevCronEnabled, {
+      enabled: false,
     });
   });
 });

@@ -1,3 +1,4 @@
+import type { MagazinePrintRole } from "./magazine-graphics";
 import type { MagazineArtStyle } from "./magazine-styles";
 
 const DEFAULT_NANO_BANANA_MODELS = [
@@ -5,7 +6,13 @@ const DEFAULT_NANO_BANANA_MODELS = [
   "gemini-3.1-flash-image-preview",
 ] as const;
 
+const PRINT_NANO_BANANA_MODELS = [
+  "gemini-3.1-flash-image-preview",
+  "gemini-2.5-flash-image",
+] as const;
+
 export const MAX_ARTICLE_PLATES = 3;
+export const MAX_PRINT_ARTICLE_PLATES = 6;
 
 export function selectPiecesForArtwork<
   T extends { kind: string },
@@ -15,6 +22,43 @@ export function selectPiecesForArtwork<
   const others = eligible.filter((piece) => piece.kind !== "commissioned");
   return [...commissioned, ...others].slice(0, maxPlates);
 }
+
+/**
+ * Selects feature pieces for full-bleed artwork plates in Print-ready editions:
+ * prioritizes commissioned pieces, then other pieces curated as print features,
+ * then remaining eligible pieces up to `maxPlates` (default 6).
+ */
+export function selectPrintPiecesForArtwork<
+  T extends { kind: string; printRole?: MagazinePrintRole },
+>(pieces: readonly T[], maxPlates = MAX_PRINT_ARTICLE_PLATES): T[] {
+  const eligible = pieces.filter(
+    (piece) => piece.kind !== "marginalia" && (!piece.printRole || piece.printRole === "feature"),
+  );
+  const commissioned = eligible.filter((piece) => piece.kind === "commissioned");
+  const printFeatures = eligible.filter(
+    (piece) => piece.kind !== "commissioned" && piece.printRole === "feature",
+  );
+  const unassigned = eligible.filter(
+    (piece) => piece.kind !== "commissioned" && piece.printRole === undefined,
+  );
+  const pool =
+    printFeatures.length > 0
+      ? [...commissioned, ...printFeatures]
+      : [...commissioned, ...unassigned];
+  return pool.slice(0, maxPlates);
+}
+
+// Assign the spread before filtering already-illustrated pieces on subsequent prep runs.
+export function planPrintArtwork<T extends { kind: string; printRole?: MagazinePrintRole }>(
+  pieces: readonly T[],
+) {
+  return selectPrintPiecesForArtwork(pieces).map((piece, index) => ({
+    piece,
+    aspectRatio: index === 0 ? ("3:2" as const) : ("3:4" as const),
+  }));
+}
+
+export type NanoBananaAspectRatio = "3:4" | "16:9" | "3:2" | "4:3";
 
 export type GeneratedArtwork = {
   bytes: Uint8Array;
@@ -87,6 +131,7 @@ export function buildCoverPrompt({
     "",
     "Cover Composition:",
     style.coverCompositionRules,
+    "Leave the top third as a single quiet field for the masthead and large two-line title. Let the main silhouette rise to meet that space. Use one dominant visual metaphor, a striking crop, and a tiny second detail that rewards a closer look.",
     "",
     "Subject & Visual Metaphor:",
     visualBrief,
@@ -100,23 +145,26 @@ export function buildArticlePlatePrompt({
   articleTitle,
   visualBrief,
   hasCoverReference,
+  aspectRatio = "3:4",
 }: {
   style: MagazineArtStyle;
   articleTitle: string;
   visualBrief: string;
   hasCoverReference: boolean;
+  aspectRatio?: "3:2" | "3:4";
 }): string {
+  const spread = aspectRatio === "3:2";
   return [
+    spread
+      ? "Create one continuous 3:2 landscape illustration for an A5 double-page essay opener."
+      : "Create a full-bleed 3:4 portrait illustration for the page facing an essay.",
     hasCoverReference
-      ? `Create a full-bleed 3:4 portrait editorial article intro illustration matching the EXACT visual style, medium, paper grain, geometry, and color palette of the attached issue cover reference image.`
-      : `Create a full-bleed 3:4 portrait editorial article intro illustration in "${style.name}" style.`,
-    "",
-    "Art Style Bible:",
+      ? "Use the ink, grain and palette of the attached issue cover reference image. Reinterpret one small motif from the cover in an unexpected way."
+      : style.name,
     style.styleBible,
-    "",
-    "Plate Composition:",
-    style.plateCompositionRules,
-    "",
+    spread
+      ? "Place the main subject on the right, near 76% across and 60% down. Keep the upper left two thirds of the left page and top quarter of the right quiet for overprinted type. Lead the eye across the lower third. Keep critical details away from the centre fold and outer 6%. No physical book mockup, seams or panels."
+      : style.plateCompositionRules,
     `Article Subject ("${articleTitle}"):`,
     visualBrief,
     "",
@@ -124,16 +172,24 @@ export function buildArticlePlatePrompt({
   ].join("\n");
 }
 
+function supportsImageSizeConfig(model: string): boolean {
+  return /^gemini-3/i.test(model);
+}
+
 async function callNanoBananaModel({
   apiKey,
   model,
   prompt,
   referenceImage,
+  imageSize,
+  aspectRatio = "3:4",
 }: {
   apiKey: string;
   model: string;
   prompt: string;
   referenceImage?: { base64: string; mimeType: string };
+  imageSize?: "1K" | "2K" | "4K";
+  aspectRatio?: NanoBananaAspectRatio;
 }): Promise<GeneratedArtwork> {
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
     model,
@@ -150,6 +206,11 @@ async function callNanoBananaModel({
   }
   parts.push({ text: prompt });
 
+  const imageConfig: Record<string, string> = {
+    aspectRatio,
+    ...(imageSize ? { imageSize } : {}),
+  };
+
   const response = await fetch(url, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -157,9 +218,7 @@ async function callNanoBananaModel({
       contents: [{ role: "user", parts }],
       generationConfig: {
         responseModalities: ["IMAGE"],
-        imageConfig: {
-          aspectRatio: "3:4",
-        },
+        imageConfig,
       },
     }),
   });
@@ -205,29 +264,61 @@ export async function generateNanoBananaArtwork({
   prompt,
   preferredModel,
   referenceImage,
+  printQuality = false,
+  aspectRatio = "3:4",
 }: {
   apiKey: string;
   prompt: string;
   preferredModel?: string;
   referenceImage?: { base64: string; mimeType: string };
+  printQuality?: boolean;
+  aspectRatio?: NanoBananaAspectRatio;
 }): Promise<GeneratedArtwork> {
+  const defaults = printQuality
+    ? PRINT_NANO_BANANA_MODELS
+    : DEFAULT_NANO_BANANA_MODELS;
   const models = preferredModel
-    ? [
-        preferredModel,
-        ...DEFAULT_NANO_BANANA_MODELS.filter((m) => m !== preferredModel),
-      ]
-    : [...DEFAULT_NANO_BANANA_MODELS];
+    ? [preferredModel, ...defaults.filter((m) => m !== preferredModel)]
+    : [...defaults];
 
   let lastError: unknown = null;
   for (const model of models) {
+    const requestedSize =
+      printQuality && supportsImageSizeConfig(model)
+        ? aspectRatio === "3:2" ? "4K" : "2K"
+        : undefined;
     try {
       return await callNanoBananaModel({
         apiKey,
         model,
         prompt,
         referenceImage,
+        imageSize: requestedSize,
+        aspectRatio,
       });
     } catch (error) {
+      // If a model rejected imageSize on a 400 Invalid Argument, retry once without imageSize.
+      if (
+        requestedSize &&
+        error instanceof NanoBananaError &&
+        error.status === 400
+      ) {
+        try {
+          return await callNanoBananaModel({
+            apiKey,
+            model,
+            prompt,
+            referenceImage,
+            aspectRatio,
+          });
+        } catch (retryError) {
+          lastError = retryError;
+          if (retryError instanceof NanoBananaError && retryError.status === 401) {
+            throw retryError;
+          }
+          continue;
+        }
+      }
       lastError = error;
       if (error instanceof NanoBananaError && error.status === 401) {
         throw error;

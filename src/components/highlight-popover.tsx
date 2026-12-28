@@ -7,6 +7,12 @@ import { Text } from "@astryxdesign/core/Text";
 import { Check, Copy, Highlighter, Trash2, X } from "lucide-react";
 import { ChromeIconButton } from "@/components/chrome/primitives";
 import type { SelectionAnchor } from "@/lib/highlight-anchoring";
+import {
+  computeDockedBottomOffset,
+  computeFloatingPopoverPosition,
+  detectTouchHighlightLayout,
+  type HighlightPopoverLayout,
+} from "@/lib/highlight-interaction";
 import type { ArticleHighlight, HighlightColor } from "@/lib/reader-api";
 
 export const HIGHLIGHT_COLORS: ReadonlyArray<{
@@ -30,15 +36,18 @@ export type HighlightPopoverState =
       kind: "selection";
       anchor: SelectionAnchor;
       rect: PopoverAnchorRect;
+      layout?: HighlightPopoverLayout;
     }
   | {
       kind: "existing";
       highlight: ArticleHighlight;
       rect: PopoverAnchorRect;
+      layout?: HighlightPopoverLayout;
     };
 
 export function HighlightPopover({
   state,
+  layout: layoutProp,
   busy = false,
   error = null,
   onCreate,
@@ -47,6 +56,7 @@ export function HighlightPopover({
   onClose,
 }: {
   state: HighlightPopoverState;
+  layout?: HighlightPopoverLayout;
   busy?: boolean;
   error?: string | null;
   onCreate: (input: {
@@ -63,33 +73,64 @@ export function HighlightPopover({
   );
   const [copied, setCopied] = useState(false);
 
+  const layout =
+    layoutProp ?? state.layout ?? detectTouchHighlightLayout();
+
   const selectedColor =
     state.kind === "existing" ? (state.highlight.color ?? "yellow") : draftColor;
 
   // Position popover via CSS custom properties so it always stays inside the viewport.
+  // In docked (iOS / touch) mode, anchor to the visual viewport bottom so native
+  // selection Copy/Look Up/Share controls and drag handles never overlap our bar.
   useLayoutEffect(() => {
     const el = containerRef.current;
     if (!el) {
       return;
     }
-    const margin = 12;
-    const width = el.offsetWidth || 260;
-    const height = el.offsetHeight || 48;
-    const halfWidth = width / 2;
-    const clampedX = Math.max(
-      margin + halfWidth,
-      Math.min(window.innerWidth - margin - halfWidth, state.rect.x),
-    );
-    const spaceAbove = state.rect.top - 72;
-    const placeBelow = spaceAbove < height + 16;
-    const y = placeBelow
-      ? Math.min(window.innerHeight - margin - height, state.rect.bottom + 10)
-      : Math.max(72, state.rect.top - 10);
 
-    el.style.setProperty("--hl-x", `${Math.round(clampedX)}px`);
-    el.style.setProperty("--hl-y", `${Math.round(y)}px`);
-    el.style.setProperty("--hl-ty", placeBelow ? "0%" : "-100%");
-  }, [state]);
+    if (layout === "docked") {
+      el.style.removeProperty("--hl-x");
+      el.style.removeProperty("--hl-y");
+      el.style.removeProperty("--hl-ty");
+
+      const syncDockedOffset = () => {
+        const vv = window.visualViewport;
+        const offset = computeDockedBottomOffset({
+          innerHeight: window.innerHeight,
+          visualViewport: vv
+            ? { offsetTop: vv.offsetTop, height: vv.height }
+            : null,
+        });
+        el.style.setProperty("--hl-vv-bottom", `${offset}px`);
+      };
+
+      syncDockedOffset();
+      const vv = window.visualViewport;
+      vv?.addEventListener("resize", syncDockedOffset);
+      vv?.addEventListener("scroll", syncDockedOffset);
+      window.addEventListener("resize", syncDockedOffset);
+      return () => {
+        vv?.removeEventListener("resize", syncDockedOffset);
+        vv?.removeEventListener("scroll", syncDockedOffset);
+        window.removeEventListener("resize", syncDockedOffset);
+      };
+    }
+
+    el.style.removeProperty("--hl-vv-bottom");
+    const pos = computeFloatingPopoverPosition({
+      anchorX: state.rect.x,
+      anchorTop: state.rect.top,
+      anchorBottom: state.rect.bottom,
+      popoverWidth: el.offsetWidth || 260,
+      popoverHeight: el.offsetHeight || 48,
+      viewportWidth: window.innerWidth,
+      viewportHeight: window.innerHeight,
+    });
+
+    el.style.setProperty("--hl-x", `${pos.x}px`);
+    el.style.setProperty("--hl-y", `${pos.y}px`);
+    el.style.setProperty("--hl-ty", pos.translateY);
+  }, [layout, state]);
 
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
@@ -109,15 +150,38 @@ export function HighlightPopover({
       ) {
         return;
       }
+      // On touch selection (iOS/Android), touching outside may be dragging the
+      // native selection handles or scrolling; let `selectionchange` dismiss when
+      // the selection actually collapses, or close when tapping another control.
+      if (state.kind === "selection" && event.pointerType === "touch") {
+        return;
+      }
       onClose();
+    }
+    function onDocumentClick(event: MouseEvent) {
+      if (state.kind !== "selection" || layout !== "docked") {
+        return;
+      }
+      const target = event.target as Node | null;
+      if (target && containerRef.current?.contains(target)) {
+        return;
+      }
+      if (
+        target instanceof Element &&
+        target.closest("button, a, input, select, textarea")
+      ) {
+        onClose();
+      }
     }
     document.addEventListener("keydown", onKeyDown);
     document.addEventListener("pointerdown", onPointerDown);
+    document.addEventListener("click", onDocumentClick);
     return () => {
       document.removeEventListener("keydown", onKeyDown);
       document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("click", onDocumentClick);
     };
-  }, [onClose]);
+  }, [layout, onClose, state.kind]);
 
   const quote =
     state.kind === "existing" ? state.highlight.quote : state.anchor.quote;
@@ -145,6 +209,7 @@ export function HighlightPopover({
       aria-label={
         state.kind === "selection" ? "Highlight selection" : "Edit highlight"
       }
+      data-layout={layout}
       gap={2}
       padding={2}
       className="highlight-popover w-max max-w-[min(22rem,calc(100vw-1.5rem))]"

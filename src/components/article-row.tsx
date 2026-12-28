@@ -6,7 +6,11 @@ import { Text } from "@astryxdesign/core/Text";
 import { Bookmark } from "lucide-react";
 import Link from "next/link";
 import { saveArticleUrl, saveFindAction } from "@/app/actions";
-import { imageSlot, resizedImage } from "@/lib/resized-image";
+import {
+  imageSlot,
+  isDirectStorageImage,
+  resizedImage,
+} from "@/lib/resized-image";
 import {
   cleanDisplayText,
   formatReadTime,
@@ -38,21 +42,30 @@ export function ArticleMark({
   host?: string;
   fallbackLetter: string;
 }) {
+  const [directFallbackFor, setDirectFallbackFor] = useState<string>();
   const [failedImage, setFailedImage] = useState<string>();
   const [failedHost, setFailedHost] = useState<string>();
   const hasImage = Boolean(imageUrl) && failedImage !== imageUrl;
   const hasFavicon = Boolean(host) && failedHost !== host;
 
   if (hasImage && imageUrl) {
+    const useDirect =
+      isDirectStorageImage(imageUrl) || directFallbackFor === imageUrl;
     return (
-      // Article images can come from any of the user's source sites.
+      // Article images can come from any of the user's source sites or Convex Storage.
       // eslint-disable-next-line @next/next/no-img-element
       <img
-        src={resizedImage(imageUrl, imageSlot.saved)}
+        src={useDirect ? imageUrl : resizedImage(imageUrl, imageSlot.saved)}
         alt=""
         loading="lazy"
         decoding="async"
-        onError={() => setFailedImage(imageUrl)}
+        onError={() => {
+          if (!useDirect) {
+            setDirectFallbackFor(imageUrl);
+          } else {
+            setFailedImage(imageUrl);
+          }
+        }}
         className={markClass}
       />
     );

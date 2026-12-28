@@ -4,6 +4,7 @@ import type { MutationCtx, QueryCtx } from "./_generated/server";
 import { internalMutation, internalQuery, mutation, query } from "./_generated/server";
 import { promoteArticleToSaved, upsertArticle } from "./articles";
 import { requireUserId } from "./lib/auth";
+import { touchUserActivity } from "./settings";
 import { MAX_FINDS } from "../shared/article-links";
 import { normalizeSourceUrl } from "../shared/settings";
 
@@ -101,6 +102,7 @@ export const dismiss = mutation({
       throw new ConvexError("Find not found.");
     }
     await ctx.db.patch("finds", row._id, { status: "dismissed" });
+    await touchUserActivity(ctx, userId, Date.now());
     return null;
   },
 });

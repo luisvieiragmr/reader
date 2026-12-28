@@ -322,3 +322,48 @@ test("leaves already well-paced paragraphs unchanged", () => {
 
   expect(formatBriefParagraphs(brief)).toBe(brief);
 });
+
+test("supports an unheaded opening lede and optional section headings", () => {
+  const article = articleFromResearch({
+    content: {
+      title: "Why Checkpoints Stall Under Burst Writes",
+      lede: "Every busy SQLite deployment hits the same quiet cliff once write bursts outpace WAL truncation [SQLite](https://nodejs.org/en/blog/a).",
+      sections: [
+        {
+          paragraphs: [
+            "An unheaded transitional paragraph continues naturally before the first explicit break.",
+          ],
+        },
+        {
+          heading: "The frame-ring bottleneck",
+          paragraphs: [
+            "Readers pin old frames while writers keep appending ((https://www.example.com/b)).",
+          ],
+        },
+      ],
+    },
+    citations,
+  });
+
+  expect(article).not.toBeNull();
+  expect(article?.excerpt).toBe(
+    "Every busy SQLite deployment hits the same quiet cliff once write bursts outpace WAL truncation SQLite.",
+  );
+  expect(article?.body).toBe(
+    [
+      "Every busy SQLite deployment hits the same quiet cliff once write bursts outpace WAL truncation [SQLite](https://nodejs.org/en/blog/a).",
+      "",
+      "An unheaded transitional paragraph continues naturally before the first explicit break.",
+      "",
+      "## The frame-ring bottleneck",
+      "",
+      "Readers pin old frames while writers keep appending ([example.com](https://www.example.com/b)).",
+      "",
+      "## Sources",
+      "",
+      "- [Node.js 27 alpha](https://nodejs.org/en/blog/a)",
+      "- [https://example.com/b](https://example.com/b)",
+    ].join("\n"),
+  );
+  expect(article?.wordCount).toBeGreaterThan(25);
+});

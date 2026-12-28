@@ -290,3 +290,33 @@ export function ExtensionConnectSkeleton() {
     </PageFrame>
   );
 }
+
+export function MagazineSkeleton() {
+  return (
+    <section
+      className="magazine-reader"
+      data-mag-style="bauhaus"
+      aria-busy="true"
+      aria-label="Loading magazine"
+    >
+      <VStack
+        gap={6}
+        hAlign="center"
+        className="mx-auto min-h-[calc(100svh-8rem)] w-full max-w-[45rem] px-5 pb-28 pt-8 sm:px-6"
+        aria-hidden="true"
+      >
+        <Skeleton className="aspect-[3/4] w-full max-w-[26rem] rounded-none" />
+        <VStack gap={2} hAlign="center" className="w-full max-w-md pt-4">
+          <Skeleton className="h-3 w-20 rounded-md" />
+          <Skeleton className="h-4 w-44 rounded-md" />
+        </VStack>
+        <VStack gap={3} className="w-full max-w-xl pt-4">
+          <Skeleton className="h-5 w-4/5 rounded-md" />
+          <Skeleton className="h-5 w-3/4 rounded-md" />
+          <Skeleton className="h-5 w-5/6 rounded-md" />
+          <Skeleton className="h-5 w-2/3 rounded-md" />
+        </VStack>
+      </VStack>
+    </section>
+  );
+}

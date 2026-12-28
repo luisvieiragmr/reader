@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { useAuth } from "@clerk/nextjs";
 import { Button } from "@astryxdesign/core/Button";
 import { Heading } from "@astryxdesign/core/Heading";
 import { HStack, VStack } from "@astryxdesign/core/Stack";
@@ -13,21 +14,16 @@ import { PageFrame } from "@/components/chrome/primitives";
 import { imageSlot, resizedImage } from "@/lib/resized-image";
 import {
   ApiError,
-  readerApi,
+  readerApiWithAuthRetry,
   type ArticleSummary,
   type BriefSummary,
   type FindSummary,
+  type SessionTokenGetter,
 } from "@/lib/reader-api";
 import { briefFormatLabel } from "../../shared/research-subject";
 import { cleanDisplayText, hostOf } from "../../shared/text-clean";
 
 type Find = FindSummary;
-
-type HomeSearchResult = {
-  added: number;
-  scheduled: boolean;
-  async?: boolean;
-};
 
 type FeedItem = {
   key: string;
@@ -39,25 +35,8 @@ type FeedItem = {
 const HIGHLIGHT_COUNT = 4;
 const HIGHLIGHT_POOL_SIZE = 8;
 const IMAGE_TIEBREAK_BONUS = 0.08;
-const ASYNC_REFRESH_DELAYS_MS = [6_000, 16_000] as const;
 
-let homeSearch: Promise<HomeSearchResult> | null = null;
 const findOpens = new Map<string, Promise<{ added: number }>>();
-
-function requestHomeSearch() {
-  if (!homeSearch) {
-    const task = readerApi<HomeSearchResult>("/api/search", {
-      method: "POST",
-      body: "{}",
-    }).finally(() => {
-      if (homeSearch === task) {
-        homeSearch = null;
-      }
-    });
-    homeSearch = task;
-  }
-  return homeSearch;
-}
 
 export function selectHighlights<
   T extends { _id: string; imageUrl?: string; score?: number },
@@ -91,15 +70,19 @@ export function selectHighlights<
   return ranked.slice(0, limit).map((entry) => entry.find);
 }
 
-function requestFindOpen(pendingKey: string) {
+function requestFindOpen(pendingKey: string, getToken: SessionTokenGetter) {
   const existing = findOpens.get(pendingKey);
   if (existing) {
     return existing;
   }
-  const task = readerApi<{ added: number }>("/api/finds", {
-    method: "POST",
-    body: "{}",
-  }).finally(() => {
+  const task = readerApiWithAuthRetry<{ added: number }>(
+    "/api/finds",
+    {
+      method: "POST",
+      body: "{}",
+    },
+    getToken,
+  ).finally(() => {
     if (findOpens.get(pendingKey) === task) {
       findOpens.delete(pendingKey);
     }
@@ -281,13 +264,19 @@ export function HomeView({
   loadError?: string | null;
 }) {
   const router = useRouter();
+  const { isLoaded, isSignedIn, getToken } = useAuth();
   const refresh = useRef(router.refresh);
+  const getTokenRef = useRef(getToken);
   useEffect(() => {
     refresh.current = router.refresh;
   }, [router.refresh]);
+  useEffect(() => {
+    getTokenRef.current = getToken;
+  }, [getToken]);
   const [pending, setPending] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(loadError);
+  const [error, setError] = useState<string | null>(null);
+  const displayError = error ?? loadError;
   const allBriefs = briefs.length > 0 ? briefs : brief ? [brief] : [];
   const pendingKey = finds
     .filter((find) => !find.articleId)
@@ -296,70 +285,33 @@ export function HomeView({
   const showFindButton = process.env.NODE_ENV === "development";
 
   useEffect(() => {
-    let cancelled = false;
-    const refreshTimers: number[] = [];
-    void requestHomeSearch()
-      .then((result) => {
-        if (cancelled) {
-          return;
-        }
-        if (result.added > 0) {
-          refresh.current();
-          return;
-        }
-        if (result.scheduled && result.async) {
-          for (const delayMs of ASYNC_REFRESH_DELAYS_MS) {
-            refreshTimers.push(
-              window.setTimeout(() => {
-                if (!cancelled) {
-                  refresh.current();
-                }
-              }, delayMs),
-            );
-          }
-        }
-      })
-      .catch((caught: unknown) => {
-        if (!cancelled) {
-          setError(
-            caught instanceof ApiError
-              ? caught.message
-              : "Could not collect articles.",
-          );
-        }
-      });
-    return () => {
-      cancelled = true;
-      for (const timer of refreshTimers) {
-        window.clearTimeout(timer);
-      }
-    };
-  }, []);
-
-  useEffect(() => {
-    if (!pendingKey) {
+    if (!pendingKey || !isLoaded || !isSignedIn) {
       return;
     }
     let cancelled = false;
-    void requestFindOpen(pendingKey)
+    void requestFindOpen(pendingKey, (options) => getTokenRef.current(options))
       .then((result) => {
         if (!cancelled && result.added > 0) {
           refresh.current();
         }
       })
       .catch((caught: unknown) => {
-        if (!cancelled) {
-          setError(
-            caught instanceof ApiError
-              ? caught.message
-              : "Could not open those articles.",
-          );
+        if (cancelled) {
+          return;
         }
+        if (caught instanceof ApiError && caught.status === 401) {
+          return;
+        }
+        setError(
+          caught instanceof ApiError
+            ? caught.message
+            : "Could not open those articles.",
+        );
       });
     return () => {
       cancelled = true;
     };
-  }, [pendingKey]);
+  }, [isLoaded, isSignedIn, pendingKey]);
 
   async function onCollect() {
     setPending(true);
@@ -408,9 +360,9 @@ export function HomeView({
             {message}
           </Text>
         ) : null}
-        {error ? (
+        {displayError ? (
           <Text as="p" className="text-destructive" role="alert">
-            {error}
+            {displayError}
           </Text>
         ) : null}
 

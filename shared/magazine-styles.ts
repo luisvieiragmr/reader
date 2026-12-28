@@ -21,7 +21,7 @@ export const MAGAZINE_ART_STYLES: readonly MagazineArtStyle[] = [
       "Strict Negative Constraints: Absolutely NO text, NO letters, NO numbers, NO typography, NO words, NO borders, NO frames, NO watermarks, NO photorealism, NO 3D glossy renders.",
     ].join("\n"),
     coverCompositionRules:
-      "Leave the upper 28% of the composition calm, light, and uncluttered warm off-white paper (#f3eee3) so a dark editorial serif masthead sits legibly over it. Anchor the dramatic Bauhaus geometric focal structure cleanly across the lower two-thirds.",
+      "Leave the upper third of the composition calm, light, and uncluttered warm off-white paper (#f3eee3) so a dark editorial serif masthead sits legibly over it. Anchor the dramatic Bauhaus geometric focal structure cleanly across the lower two-thirds.",
     plateCompositionRules:
       "Full-bleed 3:4 portrait editorial plate translating the article's core metaphor into pure Bauhaus geometric forms, crisp architectural planes, circles, arcs, and balanced tension on the same warm archival paper stock.",
   },
@@ -37,7 +37,7 @@ export const MAGAZINE_ART_STYLES: readonly MagazineArtStyle[] = [
       "Strict Negative Constraints: Absolutely NO text, NO letters, NO numbers, NO borders, NO frames, NO watermarks, NO neon sci-fi glow.",
     ].join("\n"),
     coverCompositionRules:
-      "Leave the upper 28% of the composition quiet dark nocturnal sky or deep pine canopy so a crisp white serif masthead reads effortlessly over it.",
+      "Leave the upper third of the composition quiet dark nocturnal sky or deep pine canopy so a crisp white serif masthead reads effortlessly over it.",
     plateCompositionRules:
       "Full-bleed 3:4 portrait matte gouache editorial plate matching the exact brushwork, paper grain, and twilight palette of the issue cover.",
   },
@@ -53,7 +53,7 @@ export const MAGAZINE_ART_STYLES: readonly MagazineArtStyle[] = [
       "Strict Negative Constraints: Absolutely NO text, NO letters, NO numbers, NO borders, NO frames, NO watermarks.",
     ].join("\n"),
     coverCompositionRules:
-      "Leave the upper 28% of the composition open warm bone-cream sky so a dark serif masthead sits cleanly over it.",
+      "Leave the upper third of the composition open warm bone-cream sky so a dark serif masthead sits cleanly over it.",
     plateCompositionRules:
       "Full-bleed 3:4 portrait risograph editorial print matching the exact halftone texture, ink overprint, and sun-drenched Mediterranean palette of the issue cover.",
   },
@@ -69,7 +69,7 @@ export const MAGAZINE_ART_STYLES: readonly MagazineArtStyle[] = [
       "Strict Negative Constraints: Absolutely NO text, NO calligraphy, NO seals, NO characters, NO borders, NO frames, NO watermarks.",
     ].join("\n"),
     coverCompositionRules:
-      "Leave the upper 28% open soft washi paper sky so a dark serif masthead reads effortlessly over it.",
+      "Leave the upper third open soft washi paper sky so a dark serif masthead reads effortlessly over it.",
     plateCompositionRules:
       "Full-bleed 3:4 portrait woodblock editorial plate matching the exact carved linework, washi texture, and indigo-persimmon palette of the issue cover.",
   },
@@ -85,7 +85,7 @@ export const MAGAZINE_ART_STYLES: readonly MagazineArtStyle[] = [
       "Strict Negative Constraints: Absolutely NO text, NO letters, NO numbers, NO borders, NO frames, NO watermarks.",
     ].join("\n"),
     coverCompositionRules:
-      "Leave the upper 28% clean warm cream paper board so a dark serif masthead sits clearly at the top.",
+      "Leave the upper third clean warm cream paper board so a dark serif masthead sits clearly at the top.",
     plateCompositionRules:
       "Full-bleed 3:4 portrait cut-paper editorial collage matching the exact paper texture, matte stock, and palette of the issue cover.",
   },
@@ -101,7 +101,7 @@ export const MAGAZINE_ART_STYLES: readonly MagazineArtStyle[] = [
       "Strict Negative Constraints: Absolutely NO text, NO letters, NO numbers, NO borders, NO frames, NO watermarks.",
     ].join("\n"),
     coverCompositionRules:
-      "Keep the upper 28% deep matte velvet black linocut sky with minimal fine marks so a bright white serif masthead reads effortlessly.",
+      "Keep the upper third deep matte velvet black linocut sky with minimal fine marks so a bright white serif masthead reads effortlessly.",
     plateCompositionRules:
       "Full-bleed 3:4 portrait linocut editorial plate matching the exact carved gouge texture and black-ochre-linen palette of the issue cover.",
   },

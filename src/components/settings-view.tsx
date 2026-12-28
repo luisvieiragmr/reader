@@ -20,6 +20,7 @@ import {
   muteLearnedInterestAction,
   pinLearnedInterestAction,
   savePreferencesAction,
+  setDevMagazineCronEnabledAction,
   setXSyncEnabledAction,
   syncXBookmarksAction,
   unmuteLearnedInterestAction,
@@ -27,6 +28,7 @@ import {
 import { PageFrame } from "@/components/chrome/primitives";
 import { useAppearance, type QueueThemeMode } from "@/lib/appearance";
 import type {
+  DevMagazineCronControl,
   LearnedInterest,
   LearnedInterestsSnapshot,
   Preferences,
@@ -746,7 +748,8 @@ function SettingsForm({
             Discovery
           </Heading>
           <Text as="p" color="secondary" className="text-sm md:text-base">
-            Checks your sources when you open the app, at most every 4 hours.
+            Checks your sources automatically every 4 hours, slowing to every 24
+            hours when inactive.
           </Text>
         </VStack>
         <VStack gap={0} className="rounded-xl border border-border">
@@ -1206,6 +1209,96 @@ function XBookmarksSection({
   );
 }
 
+function DeveloperSection({
+  initialControl,
+}: {
+  initialControl: DevMagazineCronControl;
+}) {
+  const router = useRouter();
+  const [override, setOverride] = useState<{
+    base: DevMagazineCronControl;
+    value: DevMagazineCronControl;
+  } | null>(null);
+  const control =
+    override && override.base === initialControl
+      ? override.value
+      : initialControl;
+  const [toggling, setToggling] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  async function onToggleMagazineCron(checked: boolean) {
+    setError(null);
+    setToggling(true);
+    try {
+      const result = await setDevMagazineCronEnabledAction(checked);
+      if ("error" in result) {
+        setError(result.error);
+        return;
+      }
+      setOverride({
+        base: initialControl,
+        value: { ...control, enabled: result.enabled },
+      });
+      router.refresh();
+    } catch (caught) {
+      setError(
+        caught instanceof Error
+          ? caught.message
+          : "Could not update weekly magazine cron.",
+      );
+    } finally {
+      setToggling(false);
+    }
+  }
+
+  return (
+    <VStack as="section" gap={3} aria-labelledby="developer-heading">
+      <VStack gap={1}>
+        <HStack gap={2} vAlign="center" wrap="wrap">
+          <Heading
+            level={2}
+            id="developer-heading"
+            className="text-2xl font-semibold tracking-tight"
+          >
+            Developer
+          </Heading>
+          <Token label="Dev only" size="sm" color="gray" />
+        </HStack>
+        <Text as="p" color="secondary" className="text-sm md:text-base">
+          Controls for this local development deployment. Hidden in production.
+        </Text>
+      </VStack>
+      <VStack gap={0} className="rounded-xl border border-border">
+        <VStack padding={4}>
+          <Switch
+            label="Weekly Friday magazine"
+            description={
+              !control.available
+                ? "Unavailable — run npx convex env set ALLOW_DEV_CONTROLS true on your dev Convex deployment to enable this toggle"
+                : control.enabled
+                  ? "On — the Friday cron generates weekly issues for all users in this dev deployment"
+                  : "Off — automatic Friday cron is paused for this dev deployment (manual Assemble and Re-illustrate still work)"
+            }
+            value={control.enabled}
+            isLoading={toggling}
+            isDisabled={!control.available || toggling}
+            disabledMessage={
+              !control.available
+                ? "Set ALLOW_DEV_CONTROLS=true on your dev Convex deployment to enable."
+                : undefined
+            }
+            status={error ? { type: "error", message: error } : undefined}
+            labelPosition="start"
+            labelSpacing="spread"
+            width="100%"
+            onChange={onToggleMagazineCron}
+          />
+        </VStack>
+      </VStack>
+    </VStack>
+  );
+}
+
 export function SettingsView({
   settings,
   learned = null,
@@ -1214,6 +1307,7 @@ export function SettingsView({
   xEnabled = false,
   xConnection = null,
   xNotice = null,
+  devMagazineCron = null,
 }: {
   settings: Preferences | null;
   learned?: LearnedInterestsSnapshot | null;
@@ -1222,6 +1316,7 @@ export function SettingsView({
   xEnabled?: boolean;
   xConnection?: XConnectionStatus | null;
   xNotice?: XBookmarksNotice | null;
+  devMagazineCron?: DevMagazineCronControl | null;
 }) {
   return (
     <PageFrame label="Digest settings">
@@ -1247,6 +1342,9 @@ export function SettingsView({
           {loadError ?? "Could not load settings."}
         </Text>
       )}
+      {devMagazineCron ? (
+        <DeveloperSection initialControl={devMagazineCron} />
+      ) : null}
       {safariEnabled && (
         <VStack paddingBlockStart={6}>
           <Link href="/extension/connect">Manage Safari connections</Link>

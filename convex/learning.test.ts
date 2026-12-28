@@ -259,3 +259,174 @@ test("applyAdjacentDiscovery stores suggested topics and feed-verified sources, 
     feedUrl: "https://jason.today/rss.xml",
   });
 });
+
+test("applyOperations supports full write access for learned, adjacent, pinned, muted, and removed interests", async () => {
+  const { t, user, other } = setup();
+
+  await user.mutation(api.settings.save, {
+    topics: ["Distributed systems", "Crypto"],
+    enabled: true,
+    urls: ["https://lobste.rs/", "https://techcrunch.com/"],
+  });
+
+  // Batch-create learned topic, adjacent topic + source with feedUrl, and mute an existing manual topic + brand-new source.
+  const firstBatch = await user.mutation(api.learning.applyOperations, {
+    operations: [
+      {
+        action: "set_learned",
+        kind: "topic",
+        value: "SQLite internals",
+      },
+      {
+        action: "set_adjacent",
+        kind: "topic",
+        value: "Browser engines",
+        rationale: "One hop from Distributed systems & Web dev",
+      },
+      {
+        action: "set_adjacent",
+        kind: "source",
+        value: "https://jvns.ca/",
+        feedUrl: "https://jvns.ca/atom.xml",
+        rationale: "Clear systems deep dives",
+      },
+      {
+        action: "mute",
+        kind: "topic",
+        value: "Crypto",
+      },
+      {
+        action: "mute",
+        kind: "source",
+        value: "techcrunch.com",
+      },
+    ],
+  });
+
+  expect(firstBatch.applied.map((a) => [a.action, a.label, a.status])).toEqual([
+    ["set_learned", "SQLite internals", "active"],
+    ["set_adjacent", "Browser engines", "suggested"],
+    ["set_adjacent", "jvns.ca", "suggested"],
+    ["mute", "Crypto", "muted"],
+    ["mute", "techcrunch.com", "muted"],
+  ]);
+
+  expect(firstBatch.learned.topics.map((x) => x.label)).toEqual([
+    "SQLite internals",
+  ]);
+  expect(firstBatch.learned.suggestedTopics).toMatchObject([
+    {
+      label: "Browser engines",
+      origin: "adjacent",
+      rationale: "One hop from Distributed systems & Web dev",
+    },
+  ]);
+  expect(firstBatch.learned.suggestedSources).toMatchObject([
+    {
+      label: "jvns.ca",
+      sourceUrl: "https://jvns.ca/",
+      feedUrl: "https://jvns.ca/atom.xml",
+      origin: "adjacent",
+      rationale: "Clear systems deep dives",
+    },
+  ]);
+  expect(firstBatch.learned.muted.map((x) => x.label).sort()).toEqual([
+    "Crypto",
+    "techcrunch.com",
+  ]);
+
+  // Muting Crypto and techcrunch.com also removed them from manual preferences.
+  const settingsAfterMute = await user.query(api.settings.get, {});
+  expect(settingsAfterMute.topics).toEqual(["Distributed systems"]);
+  expect(settingsAfterMute.sources.map((s) => s.host)).toEqual(["lobste.rs"]);
+
+  // Discovery config immediately reflects learned, adjacent, and muted updates.
+  const discovery = await user.query(api.settings.discoveryConfig, {});
+  expect(discovery.topics).toEqual(["Distributed systems", "SQLite internals"]);
+  expect(discovery.adjacentTopics).toEqual([
+    {
+      label: "Browser engines",
+      rationale: "One hop from Distributed systems & Web dev",
+    },
+  ]);
+  expect(discovery.mutedTopics).toEqual(["Crypto"]);
+
+  // Reject adding a topic/source that is already in manual preferences.
+  await expect(
+    user.mutation(api.learning.applyOperations, {
+      operations: [
+        {
+          action: "set_learned",
+          kind: "topic",
+          value: "Distributed systems",
+        },
+      ],
+    }),
+  ).rejects.toThrow('Topic "Distributed systems" is already in manual topics.');
+
+  // Cross-user authz: another user cannot pin, mute, or remove user's IDs, and bogus IDs fail cleanly.
+  const adjacentId = firstBatch.learned.suggestedTopics[0]!._id;
+  await expect(
+    other.mutation(api.learning.applyOperations, {
+      operations: [{ action: "remove", id: adjacentId }],
+    }),
+  ).rejects.toThrow("Learned interest not found.");
+  await expect(
+    user.mutation(api.learning.applyOperations, {
+      operations: [{ action: "remove", id: "not-a-valid-convex-id" }],
+    }),
+  ).rejects.toThrow("Learned interest not found.");
+
+  // Pin by kind+value, unmute by kind+value, and remove by id without muting.
+  const secondBatch = await user.mutation(api.learning.applyOperations, {
+    operations: [
+      { action: "pin", kind: "source", value: "jvns.ca" },
+      { action: "unmute", kind: "topic", value: "Crypto" },
+      { action: "remove", id: adjacentId },
+    ],
+  });
+  expect(secondBatch.applied.map((a) => [a.action, a.label, a.status])).toEqual([
+    ["pin", "jvns.ca", "pinned"],
+    ["unmute", "Crypto", "removed"],
+    ["remove", "Browser engines", "removed"],
+  ]);
+  expect(secondBatch.learned.suggestedTopics).toEqual([]);
+  expect(secondBatch.learned.suggestedSources).toEqual([]);
+  expect(secondBatch.learned.muted.map((x) => x.label)).toEqual([
+    "techcrunch.com",
+  ]);
+
+  const settingsAfterPin = await user.query(api.settings.get, {});
+  expect(settingsAfterPin.sources.find((s) => s.host === "jvns.ca")).toMatchObject({
+    url: "https://jvns.ca/",
+    feedUrl: "https://jvns.ca/atom.xml",
+  });
+
+  // When 8+ active learned topics already exist, set_learned promotes the new topic into the visible top 8.
+  await t.run(async (ctx) => {
+    for (let i = 0; i < 8; i += 1) {
+      await ctx.db.insert("learnedInterests", {
+        userId,
+        kind: "topic",
+        key: `seed topic ${i}`,
+        label: `Seed Topic ${i}`,
+        status: "active",
+        score: 5 + i,
+        evidenceCount: 5,
+        distinctDays: 3,
+        lastDayKey: "2026-11-01",
+        lastSeenAt: T0,
+        lastUpdatedAt: T0,
+        sampleArticleIds: [],
+      });
+    }
+  });
+  const promoted = await user.mutation(api.learning.applyOperations, {
+    operations: [
+      { action: "set_learned", kind: "topic", value: "Formal verification" },
+    ],
+  });
+  expect(promoted.learned.topics.map((x) => x.label)).toContain(
+    "Formal verification",
+  );
+});

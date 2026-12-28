@@ -52,12 +52,35 @@ export type NextPreferencesInput = {
 };
 
 const HOUR_MS = 60 * 60 * 1000;
+const DAY_MS = 24 * HOUR_MS;
 
-/** Minimum gap between homepage collects. Same for every user. */
+/** Minimum gap between finds collects for active users. */
 export const COLLECT_INTERVAL_MS = 4 * HOUR_MS;
+
+/** Reduced gap between finds collects when a user has been inactive. */
+export const COLLECT_INACTIVE_INTERVAL_MS = 24 * HOUR_MS;
+
+/** Duration without user activity before finds collection drops to 24h. */
+export const COLLECT_INACTIVITY_THRESHOLD_MS = 2 * DAY_MS;
+
+/** Minimum gap between lastActiveAt writes on preferences. */
+export const ACTIVITY_TOUCH_INTERVAL_MS = HOUR_MS;
 
 /** Wait before retrying a user whose search failed. */
 export const COLLECT_RETRY_MS = HOUR_MS;
+
+export function collectIntervalForActivity(
+  lastActiveAt: number | null | undefined,
+  now: number,
+): number {
+  if (
+    typeof lastActiveAt === "number" &&
+    now - lastActiveAt < COLLECT_INACTIVITY_THRESHOLD_MS
+  ) {
+    return COLLECT_INTERVAL_MS;
+  }
+  return COLLECT_INACTIVE_INTERVAL_MS;
+}
 
 export function normalizeTopic(input: string): string {
   return input.trim().replace(/\s+/g, " ");

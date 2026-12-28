@@ -9,22 +9,37 @@ import {
   buildArticlePlatePrompt,
   buildCoverPrompt,
   generateNanoBananaArtwork,
-  MAX_ARTICLE_PLATES,
   NanoBananaError,
-  selectPiecesForArtwork,
+  planPrintArtwork,
 } from "../shared/magazine-art";
 import {
   planMagazineIssue,
   slugifyPieceTitle,
   type MagazineCandidate,
 } from "../shared/magazine-curation";
+import {
+  enrichIssueForPrint,
+  type EditorialGraphic,
+  type MagazinePrintRole,
+} from "../shared/magazine-graphics";
 import { getMagazineArtStyle } from "../shared/magazine-styles";
-import { writeResearchArticle } from "../shared/research-search";
+import {
+  writeResearchArticle,
+  type SiblingPieceContext,
+} from "../shared/research-search";
 
 function countWords(text: string): number {
   const plain = text.replace(/<[^>]+>/g, " ").trim();
   if (!plain) return 0;
   return plain.split(/\s+/).length;
+}
+
+function extractMarkdownHeadings(body: string): string[] {
+  const matches = body.match(/^##\s+(.+)$/gm) ?? [];
+  return matches
+    .map((line) => line.replace(/^##\s+/, "").trim())
+    .filter((heading) => heading.length > 0 && heading.toLowerCase() !== "sources")
+    .slice(0, 6);
 }
 
 async function fetchFindBodyViaExa(
@@ -140,6 +155,7 @@ export const generateIssue = internalAction({
         topics: context.topics,
         learnedTopics: context.learnedTopics,
         recentIssueTitles: context.recentIssueTitles,
+        recentPieceTitles: context.recentPieceTitles,
       });
 
       const coverPrompt = buildCoverPrompt({
@@ -154,6 +170,7 @@ export const generateIssue = internalAction({
         title: planned.themeTitle,
         coverPrompt,
         coverAlt: planned.coverAlt,
+        ...(planned.printLetter ? { printLetter: planned.printLetter } : {}),
       });
 
       // Stage 2: Write purpose-built commissioned essays & assemble curated pieces.
@@ -175,6 +192,10 @@ export const generateIssue = internalAction({
         wordCount: number;
         artPrompt?: string;
         artAlt?: string;
+        printRole?: MagazinePrintRole;
+        printDeck?: string;
+        pullQuote?: string;
+        graphic?: EditorialGraphic;
         highlights?: Array<{
           quote: string;
           note?: string;
@@ -200,6 +221,20 @@ export const generateIssue = internalAction({
       const combinedTopics = Array.from(
         new Set([...context.topics, ...context.learnedTopics]),
       );
+      const recentSubjects = [
+        ...context.recentPieceTitles,
+        ...context.recentIssueTitles,
+      ];
+      const siblingPieces: SiblingPieceContext[] = planned.existingPieces
+        .map((picked) => {
+          const article = articleByCandidateId.get(picked.candidateId);
+          if (article) {
+            return { title: article.title };
+          }
+          const find = findByCandidateId.get(picked.candidateId);
+          return find ? { title: find.title } : null;
+        })
+        .filter((entry): entry is SiblingPieceContext => entry !== null);
 
       // Lead with the first commissioned weekend essay.
       const writtenCommissioned: DraftPiece[] = [];
@@ -220,12 +255,15 @@ export const generateIssue = internalAction({
           try {
             const generated = await writeResearchArticle({
               apiKey: exaKey,
-              subject: `${commission.title}: ${commission.angle}`,
+              mode: "magazine_essay",
+              subject: commission.subject || commission.title,
+              editorialAngle: commission.angle,
               format: commission.format,
-              slot: idx === 0 ? "deepening" : "cross_pollination",
+              slot: idx === 0 ? "deepening" : "adjacent",
               supportArticles,
+              siblingPieces,
               topics: combinedTopics,
-              recentSubjects: context.recentIssueTitles,
+              recentSubjects,
             });
             body = generated.body;
             if (generated.title.trim()) {
@@ -240,6 +278,12 @@ export const generateIssue = internalAction({
           continue;
         }
 
+        siblingPieces.push({
+          title: finalTitle,
+          angle: commission.angle,
+          headings: extractMarkdownHeadings(body),
+        });
+
         writtenCommissioned.push({
           slug: nextSlug(finalTitle, `essay-${idx + 1}`),
           kind: "commissioned",
@@ -248,6 +292,8 @@ export const generateIssue = internalAction({
           wordCount: countWords(body),
           artPrompt: commission.visualBrief,
           artAlt: `${style.name} illustration for ${finalTitle}`,
+          printRole: "feature",
+          ...(commission.printDeck ? { printDeck: commission.printDeck } : {}),
         });
       }
 
@@ -281,6 +327,8 @@ export const generateIssue = internalAction({
             wordCount: article.wordCount || countWords(article.bodyHtml),
             artPrompt: picked.visualBrief,
             artAlt: `${style.name} illustration for ${article.title}`,
+            ...(picked.printRole ? { printRole: picked.printRole } : {}),
+            ...(picked.printDeck ? { printDeck: picked.printDeck } : {}),
           });
           continue;
         }
@@ -306,6 +354,8 @@ export const generateIssue = internalAction({
             wordCount: countWords(fetched.body),
             artPrompt: picked.visualBrief,
             artAlt: `${style.name} illustration for ${find.title}`,
+            ...(picked.printRole ? { printRole: picked.printRole } : {}),
+            ...(picked.printDeck ? { printDeck: picked.printDeck } : {}),
           });
         }
       }
@@ -326,6 +376,7 @@ export const generateIssue = internalAction({
             (sum, item) => sum + countWords(item.quote),
             0,
           ),
+          printRole: "marginalia",
           highlights: context.highlights.slice(0, 6).map((item) => ({
             quote: item.quote,
             articleTitle: item.articleTitle,
@@ -334,10 +385,37 @@ export const generateIssue = internalAction({
         });
       }
 
+      // Stage 2b: Shared dual-curation enrichment (print roles, decks, verbatim pull quotes, vector editorial graphics, & open questions).
+      const enrichment = await enrichIssueForPrint({
+        apiKey: openaiKey,
+        issueTitle: planned.themeTitle,
+        pieces,
+      });
+      const enrichedBySlug = new Map(
+        enrichment.pieces.map((item) => [item.slug, item]),
+      );
+      const finalPieces = pieces.map((piece) => {
+        const extra = enrichedBySlug.get(piece.slug);
+        if (!extra) {
+          return piece;
+        }
+        return {
+          ...piece,
+          printRole: extra.printRole,
+          ...(extra.printDeck ? { printDeck: extra.printDeck } : {}),
+          ...(extra.pullQuote ? { pullQuote: extra.pullQuote } : {}),
+          ...(extra.graphic ? { graphic: extra.graphic } : {}),
+        };
+      });
+      const openQuestions =
+        enrichment.openQuestions.length > 0
+          ? enrichment.openQuestions
+          : planned.openQuestions;
+
       await ctx.runMutation(internal.magazine.savePieces, {
         issueId: args.issueId,
         userId: context.userId,
-        pieces: pieces.map((piece, index) => ({
+        pieces: finalPieces.map((piece, index) => ({
           position: index,
           ...piece,
         })),
@@ -346,6 +424,9 @@ export const generateIssue = internalAction({
       await ctx.runMutation(internal.magazine.setIssueStatus, {
         issueId: args.issueId,
         status: "illustrating",
+        ...(openQuestions && openQuestions.length > 0 ? { openQuestions } : {}),
+        printStatus: "ready",
+        printPreparedAt: Date.now(),
       });
 
       // Stage 3: Schedule Nano Banana cover-first illustration pass.
@@ -411,6 +492,7 @@ export const illustrateIssue = internalAction({
         apiKey: geminiKey,
         prompt: coverPrompt,
         preferredModel,
+        printQuality: true,
       });
 
       const coverBlob = new Blob([new Uint8Array(coverArt.bytes)], {
@@ -439,13 +521,9 @@ export const illustrateIssue = internalAction({
       console.error("Magazine cover illustration failed:", artError);
     }
 
-    // 2. If the cover succeeded (not quota-blocked), illustrate the top 3 feature pieces referencing the cover.
+    // 2. If the cover succeeded (not quota-blocked), illustrate every print feature piece referencing the cover.
     if (!artError) {
-      const artPieces = selectPiecesForArtwork(
-        issue.pieces,
-        MAX_ARTICLE_PLATES,
-      );
-      for (const piece of artPieces) {
+      for (const { piece, aspectRatio } of planPrintArtwork(issue.pieces)) {
         try {
           const platePrompt = buildArticlePlatePrompt({
             style,
@@ -453,13 +531,16 @@ export const illustrateIssue = internalAction({
             visualBrief:
               piece.artPrompt ||
               `Abstract ${style.name} editorial metaphor for "${piece.title}".`,
+            aspectRatio,
             hasCoverReference: Boolean(coverReference),
           });
           const plate = await generateNanoBananaArtwork({
             apiKey: geminiKey,
+            aspectRatio,
             prompt: platePrompt,
             preferredModel,
             referenceImage: coverReference,
+            printQuality: true,
           });
           const plateBlob = new Blob([new Uint8Array(plate.bytes)], {
             type: plate.mimeType,
@@ -490,6 +571,224 @@ export const illustrateIssue = internalAction({
       status: "ready",
       ...(artError ? { artError } : {}),
     });
+    return null;
+  },
+});
+
+/**
+ * Manually prepares (or refreshes) an existing issue's Print Edition:
+ * - Curates print roles, standfirsts, verbatim pull quotes, vector editorial graphics, and open questions
+ * - Generates a wide lead and portrait plates for print features still missing artwork
+ */
+export const preparePrintEdition = internalAction({
+  args: {
+    issueId: v.id("magazineIssues"),
+    forceRegenerateGraphics: v.optional(v.boolean()),
+  },
+  returns: v.null(),
+  handler: async (ctx, args) => {
+    const issue = await ctx.runQuery(
+      internal.magazine.getIssueForPrintPrep,
+      { issueId: args.issueId },
+    );
+    if (!issue) {
+      return null;
+    }
+
+    const style = getMagazineArtStyle(issue.artStyleSlug);
+    const openaiKey = env.OPENAI_API_KEY;
+    const geminiKey = env.GEMINI_API_KEY;
+    const preferredModel = env.GEMINI_IMAGE_MODEL;
+
+    try {
+      const needsEnrichment =
+        args.forceRegenerateGraphics ||
+        !issue.openQuestions?.length ||
+        issue.pieces.some(
+          (p) =>
+            p.kind !== "marginalia" &&
+            (!p.printRole || !p.printDeck || !p.pullQuote),
+        );
+
+      let enrichedPiecesBySlug = new Map<
+        string,
+        {
+          printRole: MagazinePrintRole;
+          printDeck?: string;
+          pullQuote?: string;
+          graphic?: EditorialGraphic;
+        }
+      >();
+      let openQuestions = issue.openQuestions;
+
+      if (needsEnrichment) {
+        const enrichment = await enrichIssueForPrint({
+          apiKey: openaiKey,
+          issueTitle: issue.title,
+          pieces: issue.pieces,
+        });
+        enrichedPiecesBySlug = new Map(
+          enrichment.pieces.map((item) => [item.slug, item]),
+        );
+        openQuestions = enrichment.openQuestions;
+
+        const piecePatches = issue.pieces
+          .map((piece) => {
+            const enriched = enrichedPiecesBySlug.get(piece.slug);
+            if (!enriched) {
+              return null;
+            }
+            // Preserve user-customized printRole unless missing or explicitly forced.
+            const printRole =
+              !args.forceRegenerateGraphics && piece.printRole
+                ? piece.printRole
+                : enriched.printRole;
+            const graphic =
+              !args.forceRegenerateGraphics && piece.graphic
+                ? piece.graphic
+                : enriched.graphic;
+            return {
+              pieceId: piece._id,
+              printRole,
+              printDeck:
+                (!args.forceRegenerateGraphics && piece.printDeck) ||
+                enriched.printDeck,
+              pullQuote:
+                (!args.forceRegenerateGraphics && piece.pullQuote) ||
+                enriched.pullQuote,
+              ...(graphic ? { graphic } : {}),
+            };
+          })
+          .filter((item): item is NonNullable<typeof item> => item !== null);
+
+        await ctx.runMutation(internal.magazine.savePrintEnrichment, {
+          issueId: args.issueId,
+          openQuestions,
+          printStatus: "preparing",
+          pieces: piecePatches,
+        });
+      }
+
+      // Generate missing high-res plates for any print feature piece without artwork.
+      let printError: string | undefined;
+      if (geminiKey) {
+        let coverReference: { base64: string; mimeType: string } | undefined;
+        if (issue.coverStorageId) {
+          const existingCover = await ctx.storage.get(issue.coverStorageId);
+          if (existingCover) {
+            const bytes = new Uint8Array(await existingCover.arrayBuffer());
+            coverReference = {
+              base64: Buffer.from(bytes).toString("base64"),
+              mimeType: existingCover.type || "image/png",
+            };
+          }
+        } else {
+          try {
+            const coverPrompt =
+              issue.coverPrompt ||
+              buildCoverPrompt({
+                style,
+                themeTitle: issue.title,
+                visualBrief: `Minimalist iconic ${style.name} composition symbolizing "${issue.title}".`,
+              });
+            const coverArt = await generateNanoBananaArtwork({
+              apiKey: geminiKey,
+              prompt: coverPrompt,
+              preferredModel,
+              printQuality: true,
+            });
+            const coverStorageId = await ctx.storage.store(
+              new Blob([new Uint8Array(coverArt.bytes)], {
+                type: coverArt.mimeType,
+              }),
+            );
+            await ctx.runMutation(internal.magazine.saveCoverStorage, {
+              issueId: args.issueId,
+              storageId: coverStorageId,
+            });
+            coverReference = {
+              base64: coverArt.base64,
+              mimeType: coverArt.mimeType,
+            };
+          } catch (error) {
+            printError =
+              error instanceof Error
+                ? error.message
+                : "Could not generate print cover artwork.";
+          }
+        }
+
+        if (!printError) {
+          const piecesWithRoles = issue.pieces.map((piece) => ({
+            ...piece,
+            printRole:
+              enrichedPiecesBySlug.get(piece.slug)?.printRole ?? piece.printRole,
+          }));
+          for (const { piece, aspectRatio } of planPrintArtwork(piecesWithRoles)) {
+            if (piece.artStorageId) continue;
+            try {
+              const platePrompt = buildArticlePlatePrompt({
+                style,
+                articleTitle: piece.title,
+                visualBrief:
+                  piece.artPrompt ||
+                  `Abstract ${style.name} editorial metaphor for "${piece.title}".`,
+                aspectRatio,
+                hasCoverReference: Boolean(coverReference),
+              });
+              const plate = await generateNanoBananaArtwork({
+                apiKey: geminiKey,
+                aspectRatio,
+                prompt: platePrompt,
+                preferredModel,
+                referenceImage: coverReference,
+                printQuality: true,
+              });
+              const storageId = await ctx.storage.store(
+                new Blob([new Uint8Array(plate.bytes)], {
+                  type: plate.mimeType,
+                }),
+              );
+              await ctx.runMutation(internal.magazine.savePieceArtStorage, {
+                pieceId: piece._id,
+                storageId,
+              });
+            } catch (error) {
+              if (error instanceof NanoBananaError && error.isQuota) {
+                printError =
+                  "Nano Banana hit a rate/quota limit while illustrating additional feature plates.";
+                break;
+              }
+              console.warn(
+                `Print plate generation skipped for "${piece.title}":`,
+                error,
+              );
+            }
+          }
+        }
+      }
+
+      await ctx.runMutation(internal.magazine.savePrintEnrichment, {
+        issueId: args.issueId,
+        openQuestions,
+        printStatus: "ready",
+        printPreparedAt: Date.now(),
+        ...(printError ? { printError } : {}),
+        pieces: [],
+      });
+    } catch (error) {
+      const message =
+        error instanceof Error
+          ? error.message
+          : "Could not prepare Print Edition.";
+      console.error("Magazine print preparation failed:", message);
+      await ctx.runMutation(internal.magazine.savePrintEnrichment, {
+        issueId: args.issueId,
+        printStatus: "failed",
+        printError: message,
+        pieces: [],
+      });
+    }
     return null;
   },
 });

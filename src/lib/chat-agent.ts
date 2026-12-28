@@ -4,12 +4,13 @@ import { revalidatePath } from "next/cache";
 import type { ConvexHttpClient } from "convex/browser";
 import { z } from "zod";
 import { readerErrorMessage } from "@/lib/convex-request";
-import type { ArticleSummary, Preferences } from "@/lib/reader-api";
+import type { Preferences } from "@/lib/reader-api";
 import {
   createPreferences,
   parsePreferences,
-  readArticles,
+  readArticleSlice,
   readPreferences,
+  searchLibrary,
   updatePreferences,
 } from "@/lib/reader-server";
 import {
@@ -32,7 +33,7 @@ export function chatAgent(convex: ConvexHttpClient, preferences: Preferences) {
 
   return new ToolLoopAgent({
     model,
-    instructions: `You help one reader set what they want to read, and search articles they already saved.
+    instructions: `You help one reader search and synthesize everything in their Queue library (saved articles, X bookmarks, research briefs, magazine essays, and highlights), and configure what they follow.
 
 Current preferences:
 ${JSON.stringify(current)}
@@ -45,33 +46,130 @@ If persisted is false:
 - Then say they can search their queue or change this later.
 
 If persisted is true:
-- To find saved articles, call searchQueue. It matches title, author, or source.
+- To search the user's library or answer questions about what they have saved, read, or highlighted, call searchQueue.
+  - Pass \`query\` and optionally typed \`searches\` (\`lex\` for exact keywords/names, \`vec\` for semantic concepts, \`hyde\` for a hypothetical passage) to get strong hybrid recall across titles, bodies, and highlights.
+  - Use \`collections\` when the user specifically asks about highlights, X bookmarks, briefs, or magazine essays.
+  - If a snippet looks promising and you need deeper specifics to answer accurately, call readArticle with the hit's articleId (or magazinePieceId) and a bounded line window.
+  - Cite articles naturally with markdown links using each match's \`href\` (e.g. [Article Title](/read/...)).
 - To change topics, sources, collecting, or briefs, call savePreferences with the full replacement. Keep fields they did not mention.
-- Do not invent articles. If searchQueue returns no matches, say so.
+- Never invent articles, quotes, or claims. If searchQueue returns no matches, say so clearly.
 
 Topics are short phrases, at most 30, each at most 48 characters. Sources are http(s) links, at most ${MAX_SOURCES}.`,
-    stopWhen: isStepCount(4),
+    stopWhen: isStepCount(6),
     tools: {
       searchQueue: tool({
-        description: "Search saved articles by title, author, or source.",
-        inputSchema: z.object({ query: z.string() }),
-        execute: async ({ query }) => {
-          const needle = query.trim().toLowerCase();
-          if (!needle) {
+        description:
+          "Hybrid full-text (BM25) + vector semantic search across saved articles, X bookmarks, research briefs, commissioned magazine essays, and highlights.",
+        inputSchema: z.object({
+          query: z
+            .string()
+            .describe("Primary search query (matched lexically and semantically)."),
+          searches: z
+            .array(
+              z.object({
+                type: z.enum(["lex", "vec", "hyde"]),
+                query: z.string(),
+              }),
+            )
+            .max(6)
+            .optional()
+            .describe(
+              "Optional typed sub-queries: `lex` (exact names/terms), `vec` (semantic meaning), `hyde` (hypothetical passage).",
+            ),
+          collections: z
+            .array(
+              z.enum(["saved", "bookmark", "brief", "magazine", "highlight"]),
+            )
+            .optional()
+            .describe("Optional collection filter (defaults to all collections)."),
+          limit: z.number().int().min(1).max(12).optional(),
+        }),
+        execute: async ({ query, searches, collections, limit }) => {
+          const cleanQuery = query.trim();
+          const cleanSearches = (searches ?? [])
+            .map((entry) => ({
+              type: entry.type,
+              query: entry.query.trim(),
+            }))
+            .filter((entry) => entry.query.length > 0);
+          if (!cleanQuery && cleanSearches.length === 0) {
             return { error: "Need a search phrase." };
           }
-          const articles = await readArticles(convex);
-          return {
-            matches: articles
-              .filter((article) => matchesQuery(article, needle))
-              .slice(0, 8)
-              .map((article) => ({
-                id: article._id,
-                title: article.title,
-                author: article.author,
-                source: article.source,
+          try {
+            const response = await searchLibrary(convex, {
+              ...(cleanQuery ? { query: cleanQuery } : {}),
+              ...(cleanSearches.length > 0 ? { searches: cleanSearches } : {}),
+              ...(collections && collections.length > 0 ? { collections } : {}),
+              mode: "hybrid",
+              limit: limit ?? 8,
+            });
+            return {
+              matches: response.results.map((hit) => ({
+                id: hit.articleId ?? hit.magazinePieceId ?? hit.chunkId,
+                href: hit.href,
+                title: hit.title,
+                collection: hit.collection,
+                ...(hit.articleId ? { articleId: hit.articleId } : {}),
+                ...(hit.magazinePieceId
+                  ? { magazinePieceId: hit.magazinePieceId }
+                  : {}),
+                ...(hit.author ? { author: hit.author } : {}),
+                ...(hit.sourceLabel ? { source: hit.sourceLabel } : {}),
+                ...(hit.heading ? { heading: hit.heading } : {}),
+                snippet: hit.snippet,
+                context: hit.context,
+                score: hit.score,
               })),
-          };
+            };
+          } catch (error) {
+            return {
+              error: readerErrorMessage(error, "Could not search the queue."),
+            };
+          }
+        },
+      }),
+      readArticle: tool({
+        description:
+          "Read a bounded line window of an article or commissioned magazine essay returned by searchQueue, including any user highlights.",
+        inputSchema: z.object({
+          articleId: z.string().optional(),
+          magazinePieceId: z.string().optional(),
+          fromLine: z.number().int().min(1).optional(),
+          maxLines: z.number().int().min(1).max(240).optional(),
+        }),
+        execute: async ({ articleId, magazinePieceId, fromLine, maxLines }) => {
+          if (!articleId && !magazinePieceId) {
+            return { error: "Provide an articleId or magazinePieceId." };
+          }
+          try {
+            const slice = await readArticleSlice(convex, {
+              ...(articleId ? { articleId } : {}),
+              ...(magazinePieceId ? { magazinePieceId } : {}),
+              fromLine: fromLine ?? 1,
+              maxLines: maxLines ?? 140,
+              includeHighlights: true,
+            });
+            if (!slice) {
+              return { error: "Article not found." };
+            }
+            return {
+              id: slice.id,
+              title: slice.title,
+              collection: slice.collection,
+              ...(slice.author ? { author: slice.author } : {}),
+              ...(slice.source ? { source: slice.source } : {}),
+              startLine: slice.startLine,
+              endLine: slice.endLine,
+              totalLines: slice.totalLines,
+              truncated: slice.truncated,
+              content: slice.content,
+              highlights: slice.highlights.map((h) => h.quote),
+            };
+          } catch (error) {
+            return {
+              error: readerErrorMessage(error, "Could not read that article."),
+            };
+          }
         },
       }),
       savePreferences: tool({
@@ -115,12 +213,6 @@ Topics are short phrases, at most 30, each at most 48 characters. Sources are ht
       }),
     },
   });
-}
-
-function matchesQuery(article: ArticleSummary, needle: string): boolean {
-  return `${article.title} ${article.author ?? ""} ${article.source ?? ""}`
-    .toLowerCase()
-    .includes(needle);
 }
 
 function preparePreferences(input: {

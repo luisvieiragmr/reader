@@ -18,6 +18,7 @@ import { VStack } from "@astryxdesign/core/Stack";
 import {
   Bookmark,
   BookOpen,
+  ChevronLeft,
   Home,
   MoreHorizontal,
   Plus,
@@ -34,6 +35,10 @@ import {
   ProgressHairline,
 } from "@/components/chrome/primitives";
 import { THEME_LABELS, useAppearance } from "@/lib/appearance";
+import {
+  shouldUseHistoryBack,
+  type NavigationLike,
+} from "@/lib/reader-navigation";
 import { cn } from "cn";
 
 export type ReaderMobileAction = {
@@ -222,6 +227,17 @@ export function AppChrome({
   const moreRef = useRef<HTMLDivElement>(null);
   const moreBtnRef = useRef<HTMLButtonElement>(null);
   const moreMenuId = useId();
+  const hasInAppHistoryRef = useRef(false);
+  const lastPathnameRef = useRef(pathname);
+
+  useEffect(() => {
+    if (lastPathnameRef.current !== pathname) {
+      hasInAppHistoryRef.current = true;
+      lastPathnameRef.current = pathname;
+    }
+  }, [pathname]);
+
+  const hasInAppHistory = useCallback(() => hasInAppHistoryRef.current, []);
 
   const setSlot = useCallback((ownerId: string, override: AppChromeOverride) => {
     setSlotState({ ownerId, override });
@@ -241,7 +257,12 @@ export function AppChrome({
   const minimalHeader = override?.minimalHeader ?? minimalHeaderProp;
   const showBottomNav = override?.showBottomNav ?? showBottomNavProp;
   const leftExtras =
-    override?.leftExtras !== undefined ? override.leftExtras : leftExtrasProp;
+    override?.leftExtras !== undefined
+      ? override.leftExtras
+      : leftExtrasProp ??
+        (isReaderRoute ? (
+          <ReaderBackButton hasInAppHistory={hasInAppHistory} />
+        ) : null);
   const rightExtras =
     override?.rightExtras !== undefined
       ? override.rightExtras
@@ -568,31 +589,38 @@ function BottomTab({
   );
 }
 
-export function ReaderBackButton() {
+export function ReaderBackButton({
+  hasInAppHistory,
+  fallbackHref = "/",
+}: {
+  hasInAppHistory?: () => boolean;
+  fallbackHref?: string;
+} = {}) {
   const router = useRouter();
   return (
     <ChromeCircleButton
       aria-label="Back"
       onClick={() => {
-        if (window.history.length > 1) {
+        const nav =
+          "navigation" in window
+            ? (window as Window & { navigation?: NavigationLike }).navigation
+            : undefined;
+        if (
+          shouldUseHistoryBack({
+            navigation: nav,
+            hasInAppHistory: hasInAppHistory?.() ?? false,
+            historyLength: window.history.length,
+            referrer: document.referrer,
+            currentOrigin: window.location.origin,
+          })
+        ) {
           router.back();
           return;
         }
-        router.push("/");
+        router.push(fallbackHref);
       }}
     >
-      <svg
-        className="size-4"
-        viewBox="0 0 24 24"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="1.9"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-        aria-hidden="true"
-      >
-        <path d="m15 18-6-6 6-6" />
-      </svg>
+      <ChevronLeft className="size-4" strokeWidth={1.9} aria-hidden="true" />
     </ChromeCircleButton>
   );
 }

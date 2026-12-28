@@ -18,6 +18,11 @@ import {
 import { upsertArticle } from "./articles";
 import { loadActiveLearnedForUser, penalizeLearnedDomain } from "./learning";
 import { requireUserId } from "./lib/auth";
+import { enqueueIndexingJob } from "./searchIndex";
+import {
+  briefAccentValidator,
+  briefExplainerStoredValidator,
+} from "./lib/validators";
 import { rankSignals } from "../shared/research-signals";
 
 const CLAIM_BATCH = 8;
@@ -441,6 +446,12 @@ export const complete = internalMutation({
       },
       "brief",
     );
+    await enqueueIndexingJob(ctx, {
+      userId: args.userId,
+      targetKind: "article",
+      articleId,
+      now: args.to,
+    });
     const supportIds = args.supportIds ?? [];
     await ctx.db.insert("researchRuns", {
       userId: args.userId,
@@ -510,6 +521,76 @@ export const fail = internalMutation({
       to: args.to,
       status: "failed",
       error: args.error.slice(0, 300),
+    });
+    return null;
+  },
+});
+
+export const getBriefForIllustration = internalQuery({
+  args: {
+    userId: v.string(),
+    articleId: v.id("articles"),
+  },
+  returns: v.union(
+    v.null(),
+    v.object({
+      _id: v.id("articles"),
+      title: v.string(),
+      bodyHtml: v.string(),
+      subject: v.optional(v.string()),
+      format: v.optional(briefFormatValidator),
+    }),
+  ),
+  handler: async (ctx, args) => {
+    const article = await ctx.db.get("articles", args.articleId);
+    if (!article || article.userId !== args.userId) {
+      return null;
+    }
+    const [run] = await ctx.db
+      .query("researchRuns")
+      .withIndex("by_user_and_articleId", (q) =>
+        q.eq("userId", args.userId).eq("articleId", args.articleId),
+      )
+      .order("desc")
+      .take(1);
+    return {
+      _id: article._id,
+      title: article.title,
+      bodyHtml: article.bodyHtml,
+      ...(run?.subject ? { subject: run.subject } : {}),
+      ...(run?.format ? { format: run.format } : {}),
+    };
+  },
+});
+
+export const saveBriefVisuals = internalMutation({
+  args: {
+    userId: v.string(),
+    articleId: v.id("articles"),
+    introArtStorageId: v.optional(v.id("_storage")),
+    introArtAlt: v.optional(v.string()),
+    briefAccent: v.optional(briefAccentValidator),
+    briefVisuals: v.optional(v.array(briefExplainerStoredValidator)),
+  },
+  returns: v.null(),
+  handler: async (ctx, args) => {
+    const article = await ctx.db.get("articles", args.articleId);
+    if (!article || article.userId !== args.userId) {
+      return null;
+    }
+    await ctx.db.patch("articles", args.articleId, {
+      ...(args.introArtStorageId !== undefined
+        ? { introArtStorageId: args.introArtStorageId }
+        : {}),
+      ...(args.introArtAlt !== undefined
+        ? { introArtAlt: args.introArtAlt }
+        : {}),
+      ...(args.briefAccent !== undefined
+        ? { briefAccent: args.briefAccent }
+        : {}),
+      ...(args.briefVisuals !== undefined
+        ? { briefVisuals: args.briefVisuals }
+        : {}),
     });
     return null;
   },

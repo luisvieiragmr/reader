@@ -30,6 +30,10 @@ import {
 } from "@/app/actions";
 import { ArticleMarkdown } from "@/components/article-markdown";
 import {
+  BriefArticleBody,
+  BriefIntroIllustration,
+} from "@/components/brief-visuals";
+import {
   useAppChromeOverride,
   useAppChromeProgress,
   type AppChromeOverride,
@@ -39,17 +43,15 @@ import {
   AppearanceControls,
   ReaderSidePanel,
 } from "@/components/chrome/reader-side-panel";
-import {
-  HighlightPopover,
-  type HighlightPopoverState,
-} from "@/components/highlight-popover";
+import { HighlightPopover } from "@/components/highlight-popover";
 import { ReaderHighlightsPanel } from "@/components/reader-highlights-panel";
+import { useHighlightInteraction } from "@/components/use-highlight-interaction";
 import {
   applyHighlights,
-  extractSelectionAnchor,
   unwrapHighlights,
   type SelectionAnchor,
 } from "@/lib/highlight-anchoring";
+import { flashHighlightMark } from "@/lib/highlight-interaction";
 import type {
   ArticleDetail,
   ArticleHighlight,
@@ -361,29 +363,6 @@ function sortHighlights(items: ArticleHighlight[]): ArticleHighlight[] {
   );
 }
 
-function flashMark(root: HTMLElement, highlightId: string) {
-  const escaped =
-    typeof CSS !== "undefined" && typeof CSS.escape === "function"
-      ? CSS.escape(highlightId)
-      : highlightId.replace(/"/g, '\\"');
-  const marks = Array.from(
-    root.querySelectorAll<HTMLElement>(`mark[data-highlight-id="${escaped}"]`),
-  );
-  const first = marks[0];
-  if (!first) {
-    return;
-  }
-  first.scrollIntoView({ behavior: "smooth", block: "center" });
-  for (const mark of marks) {
-    mark.setAttribute("data-highlight-flash", "true");
-  }
-  window.setTimeout(() => {
-    for (const mark of marks) {
-      mark.removeAttribute("data-highlight-flash");
-    }
-  }, 1400);
-}
-
 function ReaderArticle({
   article,
   provenance = null,
@@ -416,7 +395,6 @@ function ReaderArticle({
   onProgress?: (value: number) => void;
 }) {
   const bodyRef = useRef<HTMLElement>(null);
-  const [popover, setPopover] = useState<HighlightPopoverState | null>(null);
   const jumpedInitialRef = useRef<string | null>(null);
   useReadingObserver(article._id, bodyRef, onProgress);
   const showOriginal = !article.url.startsWith("urn:reader:");
@@ -425,6 +403,10 @@ function ReaderArticle({
     article.origin === "brief" ||
     article.url.startsWith("urn:reader:brief:") ||
     Boolean(provenance);
+  const hasBriefVisuals = Boolean(
+    isBrief && article.briefVisuals && article.briefVisuals.length > 0,
+  );
+  const briefIntroArtUrl = isBrief ? article.imageUrl : undefined;
 
   // Apply and cleanly unwrap DOM <mark> highlights around the memoized markdown tree.
   useLayoutEffect(() => {
@@ -436,7 +418,7 @@ function ReaderArticle({
     return () => {
       unwrapHighlights(body);
     };
-  }, [article._id, highlights]);
+  }, [article._id, highlights, article.briefVisuals]);
 
   // Jump to initial highlight from URL (?highlight=...) once applied.
   useEffect(() => {
@@ -452,7 +434,7 @@ function ReaderArticle({
     }
     jumpedInitialRef.current = initialHighlightId;
     const frame = requestAnimationFrame(() => {
-      flashMark(body, initialHighlightId);
+      flashHighlightMark(body, initialHighlightId);
     });
     return () => cancelAnimationFrame(frame);
   }, [initialHighlightId, highlights]);
@@ -466,158 +448,34 @@ function ReaderArticle({
     if (!body) {
       return;
     }
-    flashMark(body, jumpRequest.id);
+    flashHighlightMark(body, jumpRequest.id);
   }, [jumpRequest]);
 
-  // Keep open existing-highlight popover in sync with latest highlight data.
-  const activePopover = useMemo<HighlightPopoverState | null>(() => {
-    if (!popover) {
-      return null;
-    }
-    if (popover.kind === "selection") {
-      return popover;
-    }
-    const latest = highlights.find((item) => item._id === popover.highlight._id);
-    if (!latest) {
-      return null;
-    }
-    return { ...popover, highlight: latest };
-  }, [popover, highlights]);
-
-  // Detect text selection inside the article body to show the highlight toolbar.
-  useEffect(() => {
+  const getTargets = useCallback(() => {
     const body = bodyRef.current;
-    if (!body) {
-      return;
-    }
-    let timer = 0;
-
-    const inspectSelection = () => {
-      const activeEl = document.activeElement;
-      if (activeEl instanceof Element && activeEl.closest(".highlight-popover")) {
-        return;
-      }
-      const selection = window.getSelection();
-      if (!selection || selection.rangeCount === 0 || selection.isCollapsed) {
-        setPopover((current) =>
-          current?.kind === "selection" ? null : current,
-        );
-        return;
-      }
-      const range = selection.getRangeAt(0);
-      const anchor = extractSelectionAnchor(body, range);
-      if (!anchor) {
-        setPopover((current) =>
-          current?.kind === "selection" ? null : current,
-        );
-        return;
-      }
-      const primaryRect = range.getBoundingClientRect();
-      const rect =
-        primaryRect.width > 0 || primaryRect.height > 0
-          ? primaryRect
-          : range.getClientRects()[0];
-      if (!rect) {
-        return;
-      }
-      setPopover({
-        kind: "selection",
-        anchor,
-        rect: {
-          x: rect.left + rect.width / 2,
-          top: rect.top,
-          bottom: rect.bottom,
-        },
-      });
-    };
-
-    const scheduleInspect = () => {
-      window.clearTimeout(timer);
-      timer = window.setTimeout(inspectSelection, 120);
-    };
-
-    const onMouseUp = () => {
-      window.clearTimeout(timer);
-      timer = window.setTimeout(inspectSelection, 20);
-    };
-
-    body.addEventListener("mouseup", onMouseUp);
-    body.addEventListener("touchend", scheduleInspect);
-    document.addEventListener("selectionchange", scheduleInspect);
-
-    return () => {
-      window.clearTimeout(timer);
-      body.removeEventListener("mouseup", onMouseUp);
-      body.removeEventListener("touchend", scheduleInspect);
-      document.removeEventListener("selectionchange", scheduleInspect);
-    };
+    return body ? [{ key: article._id, element: body }] : [];
   }, [article._id]);
 
-  const openMarkPopover = useCallback(
-    (mark: Element) => {
-      const id = mark.getAttribute("data-highlight-id");
-      if (!id) {
-        return;
-      }
+  const findHighlightById = useCallback(
+    (id: string) => {
       const found = highlights.find((item) => item._id === id);
-      if (!found) {
-        return;
-      }
-      const rect = mark.getBoundingClientRect();
-      setPopover({
-        kind: "existing",
-        highlight: found,
-        rect: {
-          x: rect.left + rect.width / 2,
-          top: rect.top,
-          bottom: rect.bottom,
-        },
-      });
+      return found ? { targetKey: article._id, highlight: found } : null;
     },
-    [highlights],
+    [article._id, highlights],
   );
 
-  const handleArticleClick = useCallback(
-    (event: React.MouseEvent<HTMLElement>) => {
-      const selection = window.getSelection();
-      if (selection && !selection.isCollapsed) {
-        return;
-      }
-      const target = event.target;
-      if (!(target instanceof Element)) {
-        return;
-      }
-      const mark = target.closest("mark[data-highlight-id]");
-      if (mark) {
-        openMarkPopover(mark);
-      }
-    },
-    [openMarkPopover],
-  );
-
-  const handleArticleKeyDown = useCallback(
-    (event: React.KeyboardEvent<HTMLElement>) => {
-      if (event.key !== "Enter" && event.key !== " ") {
-        return;
-      }
-      const target = event.target;
-      if (!(target instanceof Element)) {
-        return;
-      }
-      const mark = target.closest("mark[data-highlight-id]");
-      if (mark) {
-        event.preventDefault();
-        openMarkPopover(mark);
-      }
-    },
-    [openMarkPopover],
-  );
-
-  const popoverKey = activePopover
-    ? activePopover.kind === "existing"
-      ? `existing:${activePopover.highlight._id}`
-      : `selection:${activePopover.anchor.startOffset}:${activePopover.anchor.endOffset}`
-    : null;
+  const {
+    activePopover,
+    popoverKey,
+    closePopover,
+    handleContainerClick,
+    handleContainerKeyDown,
+  } = useHighlightInteraction({
+    getTargets,
+    findHighlightById,
+    busy: highlightBusy,
+    resetKey: article._id,
+  });
 
   return (
     <div className="article-measure w-full px-5 pb-28 pt-5 sm:px-6 md:pb-32 md:pt-7">
@@ -637,27 +495,45 @@ function ReaderArticle({
         </p>
       ) : null}
 
+      {briefIntroArtUrl ? (
+        <BriefIntroIllustration
+          imageUrl={briefIntroArtUrl}
+          alt={article.introArtAlt}
+          title={cleanDisplayText(article.title)}
+          accent={article.briefAccent}
+        />
+      ) : null}
+
       <article
         key={article._id}
         ref={bodyRef}
-        className="article-body mt-7"
-        onClick={handleArticleClick}
-        onKeyDown={handleArticleKeyDown}
+        className={hasBriefVisuals ? "brief-article mt-7" : "article-body mt-7"}
+        onClick={handleContainerClick}
+        onKeyDown={handleContainerKeyDown}
       >
-        <ArticleMarkdown body={article.bodyHtml} formatBrief={isBrief} />
+        {isBrief ? (
+          <BriefArticleBody
+            body={article.bodyHtml}
+            visuals={article.briefVisuals}
+            accent={article.briefAccent}
+          />
+        ) : (
+          <ArticleMarkdown body={article.bodyHtml} formatBrief={false} />
+        )}
       </article>
 
       {activePopover && popoverKey ? (
         <HighlightPopover
           key={popoverKey}
           state={activePopover}
+          layout={activePopover.layout}
           busy={highlightBusy}
           error={highlightError}
           onCreate={async (input) => {
             const ok = await onCreateHighlight(input);
             if (ok) {
               window.getSelection()?.removeAllRanges();
-              setPopover(null);
+              closePopover();
             }
           }}
           onUpdateColor={async (id, color) => {
@@ -666,10 +542,10 @@ function ReaderArticle({
           onDelete={async (id) => {
             const ok = await onDeleteHighlight(id);
             if (ok) {
-              setPopover(null);
+              closePopover();
             }
           }}
-          onClose={() => setPopover(null)}
+          onClose={closePopover}
         />
       ) : null}
 

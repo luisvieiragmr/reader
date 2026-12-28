@@ -17,10 +17,12 @@ const isPublicRoute = createRouteMatcher([
 const isReaderApi = createRouteMatcher([
   "/api/search",
   "/api/chat",
-  "/api/preferences",
+  "/api/preferences(.*)",
   "/api/engagement",
   "/api/finds(.*)",
   "/api/articles(.*)",
+  "/api/magazine(.*)",
+  "/api/library(.*)",
 ]);
 
 export default clerkMiddleware(async (auth, req) => {

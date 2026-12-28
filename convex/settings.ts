@@ -5,16 +5,24 @@ import type { MutationCtx, QueryCtx } from "./_generated/server";
 import { internalMutation, internalQuery, mutation, query } from "./_generated/server";
 import { loadActiveLearnedForUser } from "./learning";
 import { requireUserId } from "./lib/auth";
+import { normalizeInterestKey } from "../shared/interest-learning";
 import {
+  ACTIVITY_TOUCH_INTERVAL_MS,
+  COLLECT_INACTIVE_INTERVAL_MS,
   COLLECT_INTERVAL_MS,
   COLLECT_RETRY_MS,
+  collectIntervalForActivity,
   MAX_SOURCES,
   nextRunAtForSave,
   normalizeSources,
   normalizeSourceUrl,
+  normalizeTopic,
   normalizeTopics,
   type SourceLink,
 } from "../shared/settings";
+
+const CLAIM_BATCH = 12;
+const IN_FLIGHT_CLAIM_GRACE_MS = 5 * 60 * 1000;
 
 const sourceKind = v.union(
   v.literal("feed"),
@@ -130,6 +138,82 @@ function sameStringList(a: string[], b: string[]): boolean {
   return a.length === b.length && a.every((value, index) => value === b[index]);
 }
 
+/** Record recent human activity and pull a 24h inactive cadence back to 4h. */
+export async function touchUserActivity(
+  ctx: MutationCtx,
+  userId: string,
+  now: number,
+): Promise<void> {
+  const preferences = await loadPreferences(ctx, userId);
+  if (!preferences) {
+    return;
+  }
+  const needsTouch =
+    preferences.lastActiveAt === undefined ||
+    now - preferences.lastActiveAt >= ACTIVITY_TOUCH_INTERVAL_MS;
+
+  let resumedNextRunAt: number | undefined;
+  if (
+    preferences.enabled &&
+    preferences.nextRunAt !== null &&
+    preferences.nextRunAt > now + COLLECT_INTERVAL_MS
+  ) {
+    const lastClaimAt = preferences.nextRunAt - COLLECT_INACTIVE_INTERVAL_MS;
+    if (now - lastClaimAt >= IN_FLIGHT_CLAIM_GRACE_MS) {
+      const target = Math.max(now, lastClaimAt + COLLECT_INTERVAL_MS);
+      if (target < preferences.nextRunAt) {
+        resumedNextRunAt = target;
+      }
+    }
+  }
+
+  if (!needsTouch && resumedNextRunAt === undefined) {
+    return;
+  }
+  await ctx.db.patch("preferences", preferences._id, {
+    ...(needsTouch ? { lastActiveAt: now } : {}),
+    ...(resumedNextRunAt !== undefined ? { nextRunAt: resumedNextRunAt } : {}),
+  });
+}
+
+async function resolveLastActiveAt(
+  ctx: MutationCtx,
+  preferences: Doc<"preferences">,
+): Promise<number> {
+  if (typeof preferences.lastActiveAt === "number") {
+    return preferences.lastActiveAt;
+  }
+  let latest = preferences._creationTime;
+  const [activity, latestSaved, latestHighlight] = await Promise.all([
+    ctx.db
+      .query("activity")
+      .withIndex("by_user", (q) => q.eq("userId", preferences.userId))
+      .unique(),
+    ctx.db
+      .query("articles")
+      .withIndex("by_user_and_origin", (q) =>
+        q.eq("userId", preferences.userId).eq("origin", "saved"),
+      )
+      .order("desc")
+      .take(1),
+    ctx.db
+      .query("highlights")
+      .withIndex("by_user", (q) => q.eq("userId", preferences.userId))
+      .order("desc")
+      .take(1),
+  ]);
+  if (activity && !activity.idle) {
+    latest = Math.max(latest, activity.windowStart);
+  }
+  if (latestSaved[0]) {
+    latest = Math.max(latest, latestSaved[0]._creationTime);
+  }
+  if (latestHighlight[0]) {
+    latest = Math.max(latest, latestHighlight[0]._creationTime);
+  }
+  return latest;
+}
+
 async function writeSettings(ctx: MutationCtx, userId: string, args: SaveArgs) {
   const topics = normalizeTopics(args.topics);
   if (!topics.ok) {
@@ -151,10 +235,31 @@ async function writeSettings(ctx: MutationCtx, userId: string, args: SaveArgs) {
     existingSources.map((source) => source.url),
     sources.sources.map((source) => source.url),
   );
-  const nextRunAt =
+  let nextRunAt =
     args.enabled && existing?.enabled && (topicsChanged || sourcesChanged)
       ? now
       : nextRunAtForSave(existing, { enabled: args.enabled }, now);
+
+  await replaceSources(ctx, userId, sources.sources);
+  const savedSources = (await loadSources(ctx, userId)).map(toLink);
+
+  let scheduleNow = false;
+  if (args.enabled && nextRunAt !== null && nextRunAt <= now) {
+    const learned = await loadActiveLearnedForUser(ctx, userId);
+    const effective = mergeEffectiveDiscovery({
+      manualTopics: topics.topics,
+      manualSources: savedSources,
+      learnedTopics: learned.topics,
+      learnedSources: learned.sources,
+      mutedTopics: learned.mutedTopics,
+      mutedSourceHosts: learned.mutedSourceHosts,
+    });
+    if (effective.topics.length > 0 && effective.sources.length > 0) {
+      nextRunAt = now + COLLECT_INTERVAL_MS;
+      scheduleNow = true;
+    }
+  }
+
   const storedBriefsEnabled =
     args.briefsEnabled !== undefined
       ? args.briefsEnabled
@@ -167,6 +272,7 @@ async function writeSettings(ctx: MutationCtx, userId: string, args: SaveArgs) {
     topics: topics.topics,
     enabled: args.enabled,
     nextRunAt,
+    lastActiveAt: now,
     ...(storedBriefsEnabled !== undefined
       ? { briefsEnabled: storedBriefsEnabled }
       : {}),
@@ -180,14 +286,20 @@ async function writeSettings(ctx: MutationCtx, userId: string, args: SaveArgs) {
     await ctx.db.insert("preferences", { userId, ...preferences });
   }
 
-  await replaceSources(ctx, userId, sources.sources);
+  if (scheduleNow && nextRunAt !== null) {
+    await ctx.scheduler.runAfter(0, internal.collect.runForUser, {
+      userId,
+      expectedNextRunAt: nextRunAt,
+    });
+  }
+
   return {
     topics: topics.topics,
     enabled: args.enabled,
     briefsEnabled: storedBriefsEnabled ?? args.enabled,
     autoLearnEnabled: storedAutoLearnEnabled ?? true,
     nextRunAt,
-    sources: (await loadSources(ctx, userId)).map(toLink),
+    sources: savedSources,
   };
 }
 
@@ -239,6 +351,215 @@ export const update = mutation({
       throw new ConvexError("Preferences not found.");
     }
     return await writeSettings(ctx, userId, args);
+  },
+});
+
+function isRootSourceUrl(normalizedUrl: string): boolean {
+  try {
+    const parsed = new URL(normalizedUrl);
+    return parsed.pathname === "/" && !parsed.search;
+  } catch {
+    return false;
+  }
+}
+
+export const patch = mutation({
+  args: {
+    topics: v.optional(v.array(v.string())),
+    addTopics: v.optional(v.array(v.string())),
+    removeTopics: v.optional(v.array(v.string())),
+    urls: v.optional(v.array(v.string())),
+    addUrls: v.optional(v.array(v.string())),
+    removeUrls: v.optional(v.array(v.string())),
+    enabled: v.optional(v.boolean()),
+    briefsEnabled: v.optional(v.boolean()),
+    autoLearnEnabled: v.optional(v.boolean()),
+  },
+  returns: settingsSnapshot,
+  handler: async (ctx, args) => {
+    const userId = await requireUserId(ctx);
+    if (
+      args.topics !== undefined &&
+      (args.addTopics !== undefined || args.removeTopics !== undefined)
+    ) {
+      throw new ConvexError(
+        "Pass either topics (full replacement) or addTopics/removeTopics, not both.",
+      );
+    }
+    if (
+      args.urls !== undefined &&
+      (args.addUrls !== undefined || args.removeUrls !== undefined)
+    ) {
+      throw new ConvexError(
+        "Pass either urls (full replacement) or addUrls/removeUrls, not both.",
+      );
+    }
+
+    const [existing, existingSources] = await Promise.all([
+      loadPreferences(ctx, userId),
+      loadSources(ctx, userId),
+    ]);
+
+    const existingTopicKeys = new Set(
+      (existing?.topics ?? []).map(normalizeInterestKey).filter(Boolean),
+    );
+    const existingSourceHosts = new Set(
+      existingSources.map((source) => source.host.toLowerCase()),
+    );
+
+    let nextRawTopics: string[];
+    const explicitAddedTopicKeys = new Set<string>();
+    if (args.topics !== undefined) {
+      nextRawTopics = args.topics;
+    } else {
+      const removeExact = new Set<string>();
+      const removeKeys = new Set<string>();
+      for (const raw of args.removeTopics ?? []) {
+        for (const part of raw.split(",")) {
+          const cleaned = normalizeTopic(part);
+          if (!cleaned) {
+            continue;
+          }
+          removeExact.add(cleaned.toLowerCase());
+          const key = normalizeInterestKey(cleaned);
+          if (key) {
+            removeKeys.add(key);
+          }
+        }
+      }
+      const keptTopics = (existing?.topics ?? []).filter((topic) => {
+        const lower = normalizeTopic(topic).toLowerCase();
+        const key = normalizeInterestKey(topic);
+        return !removeExact.has(lower) && (!key || !removeKeys.has(key));
+      });
+      const added = args.addTopics ?? [];
+      for (const raw of added) {
+        for (const part of raw.split(",")) {
+          const key = normalizeInterestKey(part);
+          if (key) {
+            explicitAddedTopicKeys.add(key);
+          }
+        }
+      }
+      nextRawTopics = [...keptTopics, ...added];
+    }
+
+    let nextRawUrls: string[];
+    const explicitAddedSourceHosts = new Set<string>();
+    if (args.urls !== undefined) {
+      nextRawUrls = args.urls;
+    } else {
+      const removeExactUrls = new Set<string>();
+      const removeRootHosts = new Set<string>();
+      for (const raw of args.removeUrls ?? []) {
+        if (!raw.trim()) {
+          continue;
+        }
+        const parsed = normalizeSourceUrl(raw);
+        if (!parsed.ok) {
+          throw new ConvexError(parsed.error);
+        }
+        removeExactUrls.add(parsed.source.url);
+        if (isRootSourceUrl(parsed.source.url)) {
+          removeRootHosts.add(parsed.source.host);
+        }
+      }
+      const keptUrls = existingSources
+        .filter(
+          (source) =>
+            !removeExactUrls.has(source.url) &&
+            !removeRootHosts.has(source.host.toLowerCase()),
+        )
+        .map((source) => source.url);
+      const added = args.addUrls ?? [];
+      for (const raw of added) {
+        if (!raw.trim()) {
+          continue;
+        }
+        const parsed = normalizeSourceUrl(raw);
+        if (!parsed.ok) {
+          throw new ConvexError(parsed.error);
+        }
+        explicitAddedSourceHosts.add(parsed.source.host);
+      }
+      nextRawUrls = [...keptUrls, ...added];
+    }
+
+    const parsedTopics = normalizeTopics(nextRawTopics);
+    if (!parsedTopics.ok) {
+      throw new ConvexError(parsedTopics.error);
+    }
+    const parsedSources = normalizeSources(nextRawUrls);
+    if (!parsedSources.ok) {
+      throw new ConvexError(parsedSources.error);
+    }
+
+    if (args.topics !== undefined) {
+      for (const topic of parsedTopics.topics) {
+        const key = normalizeInterestKey(topic);
+        if (key && !existingTopicKeys.has(key)) {
+          explicitAddedTopicKeys.add(key);
+        }
+      }
+    }
+    if (args.urls !== undefined) {
+      for (const source of parsedSources.sources) {
+        if (!existingSourceHosts.has(source.host)) {
+          explicitAddedSourceHosts.add(source.host);
+        }
+      }
+    }
+
+    // Keep learnedInterests deduplicated when topics/sources are now manually tracked.
+    for (const topic of parsedTopics.topics) {
+      const key = normalizeInterestKey(topic);
+      if (!key) {
+        continue;
+      }
+      const learnedRow = await ctx.db
+        .query("learnedInterests")
+        .withIndex("by_user_and_kind_and_key", (q) =>
+          q.eq("userId", userId).eq("kind", "topic").eq("key", key),
+        )
+        .unique();
+      if (
+        learnedRow &&
+        (learnedRow.status !== "muted" || explicitAddedTopicKeys.has(key))
+      ) {
+        await ctx.db.delete("learnedInterests", learnedRow._id);
+      }
+    }
+    for (const source of parsedSources.sources) {
+      const learnedRow = await ctx.db
+        .query("learnedInterests")
+        .withIndex("by_user_and_kind_and_key", (q) =>
+          q.eq("userId", userId).eq("kind", "source").eq("key", source.host),
+        )
+        .unique();
+      if (
+        learnedRow &&
+        (learnedRow.status !== "muted" ||
+          explicitAddedSourceHosts.has(source.host))
+      ) {
+        await ctx.db.delete("learnedInterests", learnedRow._id);
+      }
+    }
+
+    return await writeSettings(ctx, userId, {
+      topics: parsedTopics.topics,
+      urls: parsedSources.sources.map((source) => source.url),
+      enabled: args.enabled ?? existing?.enabled ?? false,
+      ...(args.briefsEnabled !== undefined
+        ? { briefsEnabled: args.briefsEnabled }
+        : existing?.briefsEnabled !== undefined
+          ? { briefsEnabled: existing.briefsEnabled }
+          : {}),
+      ...(args.autoLearnEnabled !== undefined
+        ? { autoLearnEnabled: args.autoLearnEnabled }
+        : existing?.autoLearnEnabled !== undefined
+          ? { autoLearnEnabled: existing.autoLearnEnabled }
+          : {}),
+    });
   },
 });
 
@@ -346,7 +667,10 @@ async function claimWindow(ctx: MutationCtx, userId: string) {
     return { scheduled: false, nextRunAt: preferences.nextRunAt };
   }
   const nextRunAt = now + COLLECT_INTERVAL_MS;
-  await ctx.db.patch("preferences", preferences._id, { nextRunAt });
+  await ctx.db.patch("preferences", preferences._id, {
+    nextRunAt,
+    lastActiveAt: now,
+  });
   return { scheduled: true, nextRunAt };
 }
 
@@ -363,6 +687,62 @@ export const claimCollect = mutation({
       });
     }
     return { scheduled: claim.scheduled };
+  },
+});
+
+export const claimDue = internalMutation({
+  args: {},
+  returns: v.number(),
+  handler: async (ctx) => {
+    const now = Date.now();
+    // gt(0) skips rows where nextRunAt is null (null sorts before numbers in Convex indexes).
+    const due = await ctx.db
+      .query("preferences")
+      .withIndex("by_enabled_and_nextRunAt", (q) =>
+        q.eq("enabled", true).gt("nextRunAt", 0).lte("nextRunAt", now),
+      )
+      .take(CLAIM_BATCH);
+
+    let scheduled = 0;
+    for (const row of due) {
+      const [sources, learned, lastActiveAt] = await Promise.all([
+        loadSources(ctx, row.userId),
+        loadActiveLearnedForUser(ctx, row.userId),
+        resolveLastActiveAt(ctx, row),
+      ]);
+      const effective = mergeEffectiveDiscovery({
+        manualTopics: row.topics,
+        manualSources: sources.map(toLink),
+        learnedTopics: learned.topics,
+        learnedSources: learned.sources,
+        mutedTopics: learned.mutedTopics,
+        mutedSourceHosts: learned.mutedSourceHosts,
+      });
+      const activePatch = row.lastActiveAt === undefined ? { lastActiveAt } : {};
+      if (effective.topics.length === 0 || effective.sources.length === 0) {
+        await ctx.db.patch("preferences", row._id, {
+          nextRunAt: now + COLLECT_INACTIVE_INTERVAL_MS,
+          ...activePatch,
+        });
+        continue;
+      }
+      const intervalMs = collectIntervalForActivity(lastActiveAt, now);
+      const nextRunAt = now + intervalMs;
+      await ctx.db.patch("preferences", row._id, {
+        nextRunAt,
+        ...activePatch,
+      });
+      await ctx.scheduler.runAfter(0, internal.collect.runForUser, {
+        userId: row.userId,
+        expectedNextRunAt: nextRunAt,
+      });
+      scheduled += 1;
+    }
+
+    if (due.length === CLAIM_BATCH) {
+      await ctx.scheduler.runAfter(0, internal.settings.claimDue, {});
+    }
+    return scheduled;
   },
 });
 

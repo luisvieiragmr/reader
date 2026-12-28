@@ -10,6 +10,7 @@ import type {
 import {
   collectSearch,
   createHighlight,
+  createMagazineHighlight,
   createPreferences,
   deleteHighlight,
   disconnectXAccount,
@@ -22,12 +23,14 @@ import {
   saveFind,
   saveSubmittedArticle,
   setBriefFeedback,
+  setDevMagazineCronEnabled,
   setXSyncEnabled,
   syncXBookmarks,
   unmuteLearnedInterest,
   updateHighlight,
   updatePreferences,
   type CreateHighlightInput,
+  type CreateMagazineHighlightInput,
 } from "@/lib/reader-server";
 
 export async function savePreferencesAction(input: {
@@ -219,6 +222,30 @@ export async function syncXBookmarksAction(): Promise<
   }
 }
 
+export async function setDevMagazineCronEnabledAction(
+  enabled: boolean,
+): Promise<{ enabled: boolean } | { error: string }> {
+  if (process.env.NODE_ENV !== "development") {
+    return { error: "Developer controls are only available in development." };
+  }
+  const viewer = await openViewer();
+  if (viewer.status !== "ready") {
+    return { error: "Not authenticated" };
+  }
+  try {
+    const result = await setDevMagazineCronEnabled(viewer.convex, enabled);
+    revalidatePath("/settings");
+    return result;
+  } catch (error) {
+    return {
+      error: readerErrorMessage(
+        error,
+        "Could not update dev magazine cron setting.",
+      ),
+    };
+  }
+}
+
 export async function setXSyncEnabledAction(
   enabled: boolean,
 ): Promise<{ ok: true } | { error: string }> {
@@ -266,6 +293,32 @@ export async function createHighlightAction(
     const highlight = await createHighlight(viewer.convex, input);
     revalidatePath("/saved");
     revalidatePath(`/read/${input.articleId}`);
+    revalidatePath("/magazine");
+    return { highlight };
+  } catch (error) {
+    return {
+      error: readerErrorMessage(error, "Could not save highlight."),
+    };
+  }
+}
+
+export async function createMagazineHighlightAction(
+  input: CreateMagazineHighlightInput & { issueNumber?: number },
+): Promise<{ highlight: ArticleHighlight } | { error: string }> {
+  const viewer = await openViewer();
+  if (viewer.status !== "ready") {
+    return { error: "Not authenticated" };
+  }
+  try {
+    const highlight = await createMagazineHighlight(viewer.convex, input);
+    revalidatePath("/saved");
+    revalidatePath("/magazine");
+    if (typeof input.issueNumber === "number") {
+      revalidatePath(`/magazine/${input.issueNumber}`);
+    }
+    if (highlight.articleId) {
+      revalidatePath(`/read/${highlight.articleId}`);
+    }
     return { highlight };
   } catch (error) {
     return {
@@ -276,7 +329,7 @@ export async function createHighlightAction(
 
 export async function updateHighlightAction(
   id: string,
-  input: { color: HighlightColor; articleId?: string },
+  input: { color: HighlightColor; articleId?: string; issueNumber?: number },
 ): Promise<{ highlight: ArticleHighlight } | { error: string }> {
   const viewer = await openViewer();
   if (viewer.status !== "ready") {
@@ -287,8 +340,13 @@ export async function updateHighlightAction(
       color: input.color,
     });
     revalidatePath("/saved");
-    if (input.articleId) {
-      revalidatePath(`/read/${input.articleId}`);
+    revalidatePath("/magazine");
+    if (typeof input.issueNumber === "number") {
+      revalidatePath(`/magazine/${input.issueNumber}`);
+    }
+    const targetArticleId = input.articleId ?? highlight.articleId;
+    if (targetArticleId) {
+      revalidatePath(`/read/${targetArticleId}`);
     }
     return { highlight };
   } catch (error) {
@@ -301,6 +359,7 @@ export async function updateHighlightAction(
 export async function deleteHighlightAction(
   id: string,
   articleId?: string,
+  issueNumber?: number,
 ): Promise<{ ok: true } | { error: string }> {
   const viewer = await openViewer();
   if (viewer.status !== "ready") {
@@ -309,6 +368,10 @@ export async function deleteHighlightAction(
   try {
     await deleteHighlight(viewer.convex, id);
     revalidatePath("/saved");
+    revalidatePath("/magazine");
+    if (typeof issueNumber === "number") {
+      revalidatePath(`/magazine/${issueNumber}`);
+    }
     if (articleId) {
       revalidatePath(`/read/${articleId}`);
     }

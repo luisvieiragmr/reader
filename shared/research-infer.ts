@@ -44,6 +44,13 @@ const planSchema = z.object({
     z.object({
       subject: z.string(),
       domain: z.string(),
+      editorialAngle: z
+        .string()
+        .min(12)
+        .max(320)
+        .describe(
+          "1 to 2 concrete sentences naming the specific puzzle, mechanism, or tension to investigate without referring to the reader or their reading history.",
+        ),
       intentType: intentTypeSchema,
       slot: briefSlotSchema,
       support: z.array(z.number().int()),

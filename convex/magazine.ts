@@ -2,6 +2,7 @@ import { ConvexError, v } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
 import {
+  env,
   internalMutation,
   internalQuery,
   mutation,
@@ -10,8 +11,22 @@ import {
 import { internal } from "./_generated/api";
 import { requireUserId } from "./lib/auth";
 import {
+  deleteSourceFromIndex,
+  enqueueIndexingJob,
+  sourceKeyFor,
+} from "./searchIndex";
+import {
+  editorialGraphicValidator,
+  magazineLetterValidator,
+  magazinePrintRoleValidator,
+  magazinePrintStatusValidator,
+} from "./lib/validators";
+import {
+  balanceCandidatesByOrigin,
+  DEFAULT_ARTICLE_ORIGIN_QUOTAS,
   formatIssueDateLabel,
   isoWeekKey,
+  type MagazineCandidateKind,
 } from "../shared/magazine-curation";
 import {
   getMagazineArtStyle,
@@ -24,10 +39,41 @@ const FRIDAY_UTC_DAY = 5;
 const FRIDAY_DELIVERY_UTC_HOUR = 6;
 const FRIDAY_USER_BATCH = 24;
 const ISSUES_LIST_LIMIT = 24;
-const ARTICLES_SCAN_LIMIT = 60;
+const SAVED_SCAN_LIMIT = 24;
+const LEGACY_SAVED_SCAN_LIMIT = 16;
+const BOOKMARK_SCAN_LIMIT = 24;
+const FOUND_SCAN_LIMIT = 24;
+const BRIEF_SCAN_LIMIT = 12;
+const SELECTED_ARTICLES_LIMIT = 24;
 const FINDS_SCAN_LIMIT = 40;
 const HIGHLIGHTS_SCAN_LIMIT = 24;
 const PAST_PIECES_LIMIT = 80;
+const RECENT_PIECE_TITLES_LIMIT = 24;
+const WEEKLY_MAGAZINE_CRON_SETTING_KEY = "weekly_magazine_cron";
+
+function articleOriginKind(
+  origin: Doc<"articles">["origin"],
+): MagazineCandidateKind {
+  if (origin === "bookmark") return "bookmark";
+  if (origin === "brief") return "brief";
+  if (origin === "found") return "find";
+  return "saved";
+}
+
+function isDevControlsAllowed(): boolean {
+  const value = env.ALLOW_DEV_CONTROLS?.trim().toLowerCase();
+  return value === "true" || value === "1";
+}
+
+async function isWeeklyMagazineCronEnabled(
+  ctx: QueryCtx | MutationCtx,
+): Promise<boolean> {
+  const row = await ctx.db
+    .query("deploymentSettings")
+    .withIndex("by_key", (q) => q.eq("key", WEEKLY_MAGAZINE_CRON_SETTING_KEY))
+    .unique();
+  return row ? row.enabled : true;
+}
 
 const issueStatusValidator = v.union(
   v.literal("planning"),
@@ -67,6 +113,11 @@ const issueSummaryValidator = v.object({
   accentColor: v.string(),
   coverUrl: v.union(v.string(), v.null()),
   coverAlt: v.optional(v.string()),
+  printLetter: v.optional(magazineLetterValidator),
+  openQuestions: v.optional(v.array(v.string())),
+  printStatus: v.optional(magazinePrintStatusValidator),
+  printPreparedAt: v.optional(v.number()),
+  printError: v.optional(v.string()),
   error: v.optional(v.string()),
   artError: v.optional(v.string()),
 });
@@ -85,6 +136,10 @@ const pieceSummaryValidator = v.object({
   wordCount: v.number(),
   artUrl: v.union(v.string(), v.null()),
   artAlt: v.optional(v.string()),
+  printRole: v.optional(magazinePrintRoleValidator),
+  printDeck: v.optional(v.string()),
+  pullQuote: v.optional(v.string()),
+  graphic: v.optional(editorialGraphicValidator),
   highlights: v.optional(v.array(highlightItemValidator)),
 });
 
@@ -114,6 +169,11 @@ async function resolveIssueSummary(
     accentColor: issue.accentColor,
     coverUrl,
     coverAlt: issue.coverAlt,
+    printLetter: issue.printLetter,
+    openQuestions: issue.openQuestions,
+    printStatus: issue.printStatus,
+    printPreparedAt: issue.printPreparedAt,
+    printError: issue.printError,
     error: issue.error,
     artError: issue.artError,
   };
@@ -140,6 +200,10 @@ async function resolvePieceSummary(
     wordCount: piece.wordCount,
     artUrl,
     artAlt: piece.artAlt,
+    printRole: piece.printRole,
+    printDeck: piece.printDeck,
+    pullQuote: piece.pullQuote,
+    graphic: piece.graphic,
     highlights: piece.highlights,
   };
 }
@@ -318,11 +382,120 @@ export const regenerateIssueArtwork = mutation({
   },
 });
 
+/** Manually trigger Print Edition curation, vector editorial graphics, and missing feature plates. */
+export const preparePrintEdition = mutation({
+  args: {
+    issueId: v.id("magazineIssues"),
+    forceRegenerateGraphics: v.optional(v.boolean()),
+  },
+  returns: v.null(),
+  handler: async (ctx, args) => {
+    const userId = await requireUserId(ctx);
+    const issue = await ctx.db.get("magazineIssues", args.issueId);
+    if (!issue || issue.userId !== userId) {
+      throw new ConvexError("Issue not found.");
+    }
+    if (issue.printStatus === "preparing") {
+      return null;
+    }
+
+    await ctx.db.patch("magazineIssues", issue._id, {
+      printStatus: "preparing",
+      printError: undefined,
+    });
+
+    await ctx.scheduler.runAfter(0, internal.magazineAction.preparePrintEdition, {
+      issueId: issue._id,
+      ...(args.forceRegenerateGraphics ? { forceRegenerateGraphics: true } : {}),
+    });
+    return null;
+  },
+});
+
+/** Allow the user to curate an individual piece's print role from the Print Studio. */
+export const updatePiecePrintRole = mutation({
+  args: {
+    pieceId: v.id("magazinePieces"),
+    printRole: magazinePrintRoleValidator,
+  },
+  returns: v.null(),
+  handler: async (ctx, args) => {
+    const userId = await requireUserId(ctx);
+    const piece = await ctx.db.get("magazinePieces", args.pieceId);
+    if (!piece || piece.userId !== userId) {
+      throw new ConvexError("Piece not found.");
+    }
+    if (piece.kind === "marginalia" && args.printRole !== "marginalia") {
+      throw new ConvexError("Marginalia always stays in the Marginalia slot.");
+    }
+    await ctx.db.patch("magazinePieces", piece._id, {
+      printRole: args.printRole,
+    });
+    return null;
+  },
+});
+
+/** Read deployment-wide weekly magazine cron toggle (dev deployments only). */
+export const getDevCronControl = query({
+  args: {},
+  returns: v.object({
+    available: v.boolean(),
+    enabled: v.boolean(),
+  }),
+  handler: async (ctx) => {
+    await requireUserId(ctx);
+    if (!isDevControlsAllowed()) {
+      return { available: false, enabled: true };
+    }
+    return {
+      available: true,
+      enabled: await isWeeklyMagazineCronEnabled(ctx),
+    };
+  },
+});
+
+/** Toggle automatic Friday magazine generation for the whole dev deployment. */
+export const setDevCronEnabled = mutation({
+  args: {
+    enabled: v.boolean(),
+  },
+  returns: v.object({
+    enabled: v.boolean(),
+  }),
+  handler: async (ctx, args) => {
+    await requireUserId(ctx);
+    if (!isDevControlsAllowed()) {
+      throw new ConvexError("Dev controls are disabled on this deployment.");
+    }
+    const existing = await ctx.db
+      .query("deploymentSettings")
+      .withIndex("by_key", (q) => q.eq("key", WEEKLY_MAGAZINE_CRON_SETTING_KEY))
+      .unique();
+    const updatedAt = Date.now();
+    if (existing) {
+      await ctx.db.patch("deploymentSettings", existing._id, {
+        enabled: args.enabled,
+        updatedAt,
+      });
+    } else {
+      await ctx.db.insert("deploymentSettings", {
+        key: WEEKLY_MAGAZINE_CRON_SETTING_KEY,
+        enabled: args.enabled,
+        updatedAt,
+      });
+    }
+    return { enabled: args.enabled };
+  },
+});
+
 /** Runs hourly via cron; triggers one weekly issue per active user every Friday morning. */
 export const claimFridayDue = internalMutation({
   args: {},
   returns: v.null(),
   handler: async (ctx) => {
+    if (isDevControlsAllowed() && !(await isWeeklyMagazineCronEnabled(ctx))) {
+      return null;
+    }
     const now = Date.now();
     const utcNow = new Date(now);
     if (
@@ -390,6 +563,7 @@ export const prepareGenerationContext = internalQuery({
       issueNumber: v.number(),
       artStyleSlug: v.string(),
       recentIssueTitles: v.array(v.string()),
+      recentPieceTitles: v.array(v.string()),
       topics: v.array(v.string()),
       learnedTopics: v.array(v.string()),
       articles: v.array(
@@ -449,7 +623,11 @@ export const prepareGenerationContext = internalQuery({
       pastPieces,
       prefs,
       learned,
-      rawArticles,
+      savedArticles,
+      legacySavedArticles,
+      bookmarkArticles,
+      foundArticles,
+      briefArticles,
       rawFinds,
       rawHighlights,
     ] = await Promise.all([
@@ -475,9 +653,39 @@ export const prepareGenerationContext = internalQuery({
         .take(16),
       ctx.db
         .query("articles")
-        .withIndex("by_user", (q) => q.eq("userId", userId))
+        .withIndex("by_user_and_origin", (q) =>
+          q.eq("userId", userId).eq("origin", "saved"),
+        )
         .order("desc")
-        .take(ARTICLES_SCAN_LIMIT),
+        .take(SAVED_SCAN_LIMIT),
+      ctx.db
+        .query("articles")
+        .withIndex("by_user_and_origin", (q) =>
+          q.eq("userId", userId).eq("origin", undefined),
+        )
+        .order("desc")
+        .take(LEGACY_SAVED_SCAN_LIMIT),
+      ctx.db
+        .query("articles")
+        .withIndex("by_user_and_origin", (q) =>
+          q.eq("userId", userId).eq("origin", "bookmark"),
+        )
+        .order("desc")
+        .take(BOOKMARK_SCAN_LIMIT),
+      ctx.db
+        .query("articles")
+        .withIndex("by_user_and_origin", (q) =>
+          q.eq("userId", userId).eq("origin", "found"),
+        )
+        .order("desc")
+        .take(FOUND_SCAN_LIMIT),
+      ctx.db
+        .query("articles")
+        .withIndex("by_user_and_origin", (q) =>
+          q.eq("userId", userId).eq("origin", "brief"),
+        )
+        .order("desc")
+        .take(BRIEF_SCAN_LIMIT),
       ctx.db
         .query("finds")
         .withIndex("by_user_and_status", (q) =>
@@ -494,6 +702,8 @@ export const prepareGenerationContext = internalQuery({
 
     const usedArticleIds = new Set<string>();
     const usedUrls = new Set<string>();
+    const pastCommissionedTitles: string[] = [];
+    const pastOtherTitles: string[] = [];
     for (const piece of pastPieces) {
       if (piece.issueId === issue._id) {
         continue;
@@ -504,15 +714,54 @@ export const prepareGenerationContext = internalQuery({
       if (piece.sourceUrl) {
         usedUrls.add(piece.sourceUrl);
       }
+      if (piece.kind !== "marginalia" && piece.title.trim()) {
+        if (piece.kind === "commissioned") {
+          pastCommissionedTitles.push(piece.title.trim());
+        } else {
+          pastOtherTitles.push(piece.title.trim());
+        }
+      }
     }
 
-    const articlePool = rawArticles.filter(
-      (a) => !usedArticleIds.has(a._id) && !usedUrls.has(a.url),
+    const recentPieceTitles = Array.from(
+      new Set([...pastCommissionedTitles, ...pastOtherTitles]),
+    ).slice(0, RECENT_PIECE_TITLES_LIMIT);
+
+    const sortRecentFirst = (rows: Doc<"articles">[]) => {
+      const eligible = rows
+        .filter((a) => !usedArticleIds.has(a._id) && !usedUrls.has(a.url))
+        .sort((a, b) => b._creationTime - a._creationTime);
+      const recent = eligible.filter((a) => a._creationTime >= cutoff);
+      const older = eligible.filter((a) => a._creationTime < cutoff);
+      return [...recent, ...older];
+    };
+
+    const mergedSaved = sortRecentFirst([
+      ...savedArticles,
+      ...legacySavedArticles,
+    ]);
+    const combinedByOrigin = [
+      ...mergedSaved,
+      ...sortRecentFirst(bookmarkArticles),
+      ...sortRecentFirst(foundArticles),
+      ...sortRecentFirst(briefArticles),
+    ];
+
+    const seenArticleIds = new Set<string>();
+    const dedupedArticles = combinedByOrigin.filter((article) => {
+      if (seenArticleIds.has(article._id)) {
+        return false;
+      }
+      seenArticleIds.add(article._id);
+      return true;
+    });
+
+    const selectedArticles = balanceCandidatesByOrigin(
+      dedupedArticles,
+      (article) => articleOriginKind(article.origin),
+      SELECTED_ARTICLES_LIMIT,
+      DEFAULT_ARTICLE_ORIGIN_QUOTAS,
     );
-    const recentFirst = articlePool.filter((a) => a._creationTime >= cutoff);
-    const selectedArticles = (
-      recentFirst.length >= 6 ? recentFirst : articlePool
-    ).slice(0, 24);
 
     const engagements = await Promise.all(
       selectedArticles.map((article) =>
@@ -553,15 +802,34 @@ export const prepareGenerationContext = internalQuery({
         createdAt: find._creationTime,
       }));
 
-    const highlightArticles = await Promise.all(
-      rawHighlights.slice(0, 10).map((h) => ctx.db.get("articles", h.articleId)),
+    const highlightMeta = await Promise.all(
+      rawHighlights.slice(0, 10).map(async (h) => {
+        if (h.articleId) {
+          const article = await ctx.db.get("articles", h.articleId);
+          return {
+            articleTitle: article?.title ?? "Saved reading",
+            source: article?.source,
+          };
+        }
+        if (h.magazinePieceId) {
+          const piece = await ctx.db.get("magazinePieces", h.magazinePieceId);
+          return {
+            articleTitle: piece?.title ?? "Queue Magazine",
+            source: piece?.sourceLabel ?? "Queue Magazine",
+          };
+        }
+        return {
+          articleTitle: "Saved reading",
+          source: undefined,
+        };
+      }),
     );
     const highlights = rawHighlights
       .slice(0, 10)
       .map((h, idx) => ({
         quote: h.quote,
-        articleTitle: highlightArticles[idx]?.title ?? "Saved reading",
-        source: highlightArticles[idx]?.source,
+        articleTitle: highlightMeta[idx]?.articleTitle ?? "Saved reading",
+        source: highlightMeta[idx]?.source,
         createdAt: h._creationTime,
       }));
 
@@ -573,6 +841,7 @@ export const prepareGenerationContext = internalQuery({
       recentIssueTitles: recentIssues
         .filter((item) => item._id !== issue._id)
         .map((item) => item.title),
+      recentPieceTitles,
       topics: prefs?.topics ?? [],
       learnedTopics: learned.map((item) => item.label),
       articles,
@@ -599,6 +868,7 @@ export const getIssueForIllustration = internalQuery({
           _id: v.id("magazinePieces"),
           title: v.string(),
           kind: pieceKindValidator,
+          printRole: v.optional(magazinePrintRoleValidator),
           artPrompt: v.optional(v.string()),
           artStorageId: v.optional(v.id("_storage")),
         }),
@@ -625,8 +895,77 @@ export const getIssueForIllustration = internalQuery({
         _id: piece._id,
         title: piece.title,
         kind: piece.kind,
+        printRole: piece.printRole,
         artPrompt: piece.artPrompt,
         artStorageId: piece.artStorageId,
+      })),
+    };
+  },
+});
+
+export const getIssueForPrintPrep = internalQuery({
+  args: {
+    issueId: v.id("magazineIssues"),
+  },
+  returns: v.union(
+    v.null(),
+    v.object({
+      issueId: v.id("magazineIssues"),
+      title: v.string(),
+      artStyleSlug: v.string(),
+      coverPrompt: v.optional(v.string()),
+      coverStorageId: v.optional(v.id("_storage")),
+      openQuestions: v.optional(v.array(v.string())),
+      pieces: v.array(
+        v.object({
+          _id: v.id("magazinePieces"),
+          slug: v.string(),
+          kind: pieceKindValidator,
+          title: v.string(),
+          sourceLabel: v.optional(v.string()),
+          bodyHtml: v.string(),
+          wordCount: v.number(),
+          artPrompt: v.optional(v.string()),
+          artStorageId: v.optional(v.id("_storage")),
+          printRole: v.optional(magazinePrintRoleValidator),
+          printDeck: v.optional(v.string()),
+          pullQuote: v.optional(v.string()),
+          graphic: v.optional(editorialGraphicValidator),
+        }),
+      ),
+    }),
+  ),
+  handler: async (ctx, args) => {
+    const issue = await ctx.db.get("magazineIssues", args.issueId);
+    if (!issue) {
+      return null;
+    }
+    const pieces = await ctx.db
+      .query("magazinePieces")
+      .withIndex("by_issue_and_position", (q) => q.eq("issueId", issue._id))
+      .order("asc")
+      .take(20);
+    return {
+      issueId: issue._id,
+      title: issue.title,
+      artStyleSlug: issue.artStyleSlug,
+      coverPrompt: issue.coverPrompt,
+      coverStorageId: issue.coverStorageId,
+      openQuestions: issue.openQuestions,
+      pieces: pieces.map((piece) => ({
+        _id: piece._id,
+        slug: piece.slug,
+        kind: piece.kind,
+        title: piece.title,
+        sourceLabel: piece.sourceLabel,
+        bodyHtml: piece.bodyHtml,
+        wordCount: piece.wordCount,
+        artPrompt: piece.artPrompt,
+        artStorageId: piece.artStorageId,
+        printRole: piece.printRole,
+        printDeck: piece.printDeck,
+        pullQuote: piece.pullQuote,
+        graphic: piece.graphic,
       })),
     };
   },
@@ -639,6 +978,11 @@ export const setIssueStatus = internalMutation({
     title: v.optional(v.string()),
     coverPrompt: v.optional(v.string()),
     coverAlt: v.optional(v.string()),
+    printLetter: v.optional(magazineLetterValidator),
+    openQuestions: v.optional(v.array(v.string())),
+    printStatus: v.optional(magazinePrintStatusValidator),
+    printPreparedAt: v.optional(v.number()),
+    printError: v.optional(v.string()),
     error: v.optional(v.string()),
     artError: v.optional(v.string()),
   },
@@ -650,9 +994,59 @@ export const setIssueStatus = internalMutation({
     if (args.title !== undefined) patch.title = args.title;
     if (args.coverPrompt !== undefined) patch.coverPrompt = args.coverPrompt;
     if (args.coverAlt !== undefined) patch.coverAlt = args.coverAlt;
+    if (args.printLetter !== undefined) patch.printLetter = args.printLetter;
+    if (args.openQuestions !== undefined) patch.openQuestions = args.openQuestions;
+    if (args.printStatus !== undefined) patch.printStatus = args.printStatus;
+    if (args.printPreparedAt !== undefined) patch.printPreparedAt = args.printPreparedAt;
+    if (args.printError !== undefined) patch.printError = args.printError;
     if (args.error !== undefined) patch.error = args.error;
     if (args.artError !== undefined) patch.artError = args.artError;
     await ctx.db.patch("magazineIssues", args.issueId, patch);
+    return null;
+  },
+});
+
+export const savePrintEnrichment = internalMutation({
+  args: {
+    issueId: v.id("magazineIssues"),
+    openQuestions: v.optional(v.array(v.string())),
+    printStatus: magazinePrintStatusValidator,
+    printPreparedAt: v.optional(v.number()),
+    printError: v.optional(v.string()),
+    pieces: v.array(
+      v.object({
+        pieceId: v.id("magazinePieces"),
+        printRole: v.optional(magazinePrintRoleValidator),
+        printDeck: v.optional(v.string()),
+        pullQuote: v.optional(v.string()),
+        graphic: v.optional(editorialGraphicValidator),
+      }),
+    ),
+  },
+  returns: v.null(),
+  handler: async (ctx, args) => {
+    for (const item of args.pieces) {
+      const patch: Partial<Doc<"magazinePieces">> = {};
+      if (item.printRole !== undefined) patch.printRole = item.printRole;
+      if (item.printDeck !== undefined) patch.printDeck = item.printDeck;
+      if (item.pullQuote !== undefined) patch.pullQuote = item.pullQuote;
+      if (item.graphic !== undefined) patch.graphic = item.graphic;
+      if (Object.keys(patch).length > 0) {
+        await ctx.db.patch("magazinePieces", item.pieceId, patch);
+      }
+    }
+
+    const issuePatch: Partial<Doc<"magazineIssues">> = {
+      printStatus: args.printStatus,
+      printError: args.printError,
+    };
+    if (args.openQuestions !== undefined) {
+      issuePatch.openQuestions = args.openQuestions;
+    }
+    if (args.printPreparedAt !== undefined) {
+      issuePatch.printPreparedAt = args.printPreparedAt;
+    }
+    await ctx.db.patch("magazineIssues", args.issueId, issuePatch);
     return null;
   },
 });
@@ -675,6 +1069,10 @@ export const savePieces = internalMutation({
         wordCount: v.number(),
         artPrompt: v.optional(v.string()),
         artAlt: v.optional(v.string()),
+        printRole: v.optional(magazinePrintRoleValidator),
+        printDeck: v.optional(v.string()),
+        pullQuote: v.optional(v.string()),
+        graphic: v.optional(editorialGraphicValidator),
         highlights: v.optional(v.array(highlightItemValidator)),
       }),
     ),
@@ -687,13 +1085,27 @@ export const savePieces = internalMutation({
       .take(40);
     for (const row of existing) {
       await ctx.db.delete("magazinePieces", row._id);
+      await deleteSourceFromIndex(
+        ctx,
+        args.userId,
+        sourceKeyFor("magazinePiece", row._id),
+      );
     }
+    const now = Date.now();
     for (const piece of args.pieces) {
-      await ctx.db.insert("magazinePieces", {
+      const pieceId = await ctx.db.insert("magazinePieces", {
         issueId: args.issueId,
         userId: args.userId,
         ...piece,
       });
+      if (piece.kind !== "marginalia" && piece.articleId === undefined) {
+        await enqueueIndexingJob(ctx, {
+          userId: args.userId,
+          targetKind: "magazinePiece",
+          magazinePieceId: pieceId,
+          now,
+        });
+      }
     }
     return null;
   },

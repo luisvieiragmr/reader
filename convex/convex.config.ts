@@ -3,6 +3,7 @@ import { v } from "convex/values";
 
 const app = defineApp({
   env: {
+    ALLOW_DEV_CONTROLS: v.optional(v.string()),
     CLERK_JWT_ISSUER_DOMAIN: v.string(),
     EXA_API_KEY: v.string(),
     GEMINI_API_KEY: v.optional(v.string()),

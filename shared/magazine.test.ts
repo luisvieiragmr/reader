@@ -6,9 +6,14 @@ import {
   selectPiecesForArtwork,
 } from "./magazine-art";
 import {
+  balanceCandidatesByOrigin,
   formatIssueDateLabel,
   isoWeekKey,
+  normalizePlannedIssue,
+  PLANNER_SYSTEM,
   slugifyPieceTitle,
+  type MagazineCandidate,
+  type PlannedMagazineIssue,
 } from "./magazine-curation";
 import {
   DEFAULT_MAGAZINE_STYLE_SLUG,
@@ -97,5 +102,127 @@ describe("magazine prompts and helpers", () => {
     ];
     const selected = selectPiecesForArtwork(pieces);
     expect(selected.map((p) => p.id)).toEqual(["2", "5", "1"]);
+  });
+
+  test("PLANNER_SYSTEM treats theme as a loose umbrella, demands domain range, and forbids duplicate theses", () => {
+    expect(PLANNER_SYSTEM).toContain("loose umbrella");
+    expect(PLANNER_SYSTEM).toContain("genuine range across domains");
+    expect(PLANNER_SYSTEM).toContain("Never select two pieces that make the same core argument");
+    expect(PLANNER_SYSTEM).toContain("at most 1 existing brief");
+    expect(PLANNER_SYSTEM).toContain("use DIFFERENT formats");
+  });
+
+  test("balanceCandidatesByOrigin prevents a noisy burst of finds from drowning out saved reading", () => {
+    const items: Array<{ id: string; kind: MagazineCandidate["kind"] }> = [
+      ...Array.from({ length: 20 }, (_, i) => ({
+        id: `find-${i}`,
+        kind: "find" as const,
+      })),
+      ...Array.from({ length: 6 }, (_, i) => ({
+        id: `saved-${i}`,
+        kind: "saved" as const,
+      })),
+      ...Array.from({ length: 5 }, (_, i) => ({
+        id: `bookmark-${i}`,
+        kind: "bookmark" as const,
+      })),
+      ...Array.from({ length: 4 }, (_, i) => ({
+        id: `brief-${i}`,
+        kind: "brief" as const,
+      })),
+    ];
+
+    const balanced = balanceCandidatesByOrigin(items, (item) => item.kind, 16, {
+      saved: 5,
+      bookmark: 5,
+      find: 4,
+      brief: 2,
+    });
+    expect(balanced).toHaveLength(16);
+    expect(balanced.filter((item) => item.kind === "saved").map((i) => i.id)).toEqual([
+      "saved-0",
+      "saved-1",
+      "saved-2",
+      "saved-3",
+      "saved-4",
+    ]);
+    expect(balanced.filter((item) => item.kind === "bookmark")).toHaveLength(5);
+    expect(balanced.filter((item) => item.kind === "find")).toHaveLength(4);
+    expect(balanced.filter((item) => item.kind === "brief")).toHaveLength(2);
+
+    // Backfills from available origins when other origins are empty.
+    const onlyFinds = items.filter((item) => item.kind === "find");
+    const backfilled = balanceCandidatesByOrigin(
+      onlyFinds,
+      (item) => item.kind,
+      12,
+    );
+    expect(backfilled).toHaveLength(12);
+    expect(backfilled[0]?.id).toBe("find-0");
+  });
+
+  test("normalizePlannedIssue caps briefs, enforces disjoint support, and forces distinct commissioned formats", () => {
+    const candidates: MagazineCandidate[] = [
+      { id: "saved-1", kind: "saved", title: "Saved 1", url: "https://a.test/1", createdAt: 1 },
+      { id: "brief-1", kind: "brief", title: "Brief 1", url: "urn:reader:brief:1", createdAt: 2 },
+      { id: "brief-2", kind: "brief", title: "Brief 2", url: "urn:reader:brief:2", createdAt: 3 },
+      { id: "find-1", kind: "find", title: "Find 1", url: "https://b.test/1", createdAt: 4 },
+      { id: "bookmark-1", kind: "bookmark", title: "Bookmark 1", url: "https://c.test/1", createdAt: 5 },
+      { id: "bookmark-2", kind: "bookmark", title: "Bookmark 2", url: "https://c.test/2", createdAt: 6 },
+    ];
+
+    const rawPlan: PlannedMagazineIssue = {
+      themeTitle: " Late Winter ",
+      coverVisualBrief: "A balanced minimalist composition.",
+      coverAlt: "Minimalist cover illustration.",
+      printLetter: { title: "What remains? ", body: " A short letter. " },
+      existingPieces: [
+        { candidateId: "saved-1", visualBrief: "Brief A" },
+        { candidateId: "brief-1", visualBrief: "Brief B" },
+        { candidateId: "brief-2", visualBrief: "Brief C" },
+        { candidateId: "find-1", visualBrief: "Brief D" },
+      ],
+      commissionedPieces: [
+        {
+          title: "Opening Essay",
+          domain: "systems",
+          subject: "Rust GPU kernels",
+          angle: "How ordinary Rust beats hand-tuned CUDA in practice.",
+          format: "deep_dive",
+          visualBrief: "Scene 1",
+          supportCandidateIds: ["saved-1", "bookmark-1"],
+        },
+        {
+          title: "Closing Essay",
+          domain: "games",
+          subject: "Game feel and input latency",
+          angle: "Why sub-frame responsiveness shapes player intuition.",
+          format: "deep_dive",
+          visualBrief: "Scene 2",
+          supportCandidateIds: ["brief-1", "bookmark-1", "bookmark-2"],
+        },
+      ],
+      includeMarginalia: false,
+    };
+
+    const normalized = normalizePlannedIssue(rawPlan, candidates);
+    expect(normalized.printLetter).toEqual({ title: "What remains?", body: "A short letter." });
+
+    // Brief cap drops the second brief when human-written candidates exist.
+    expect(normalized.existingPieces.map((p) => p.candidateId)).toEqual([
+      "saved-1",
+      "brief-1",
+      "find-1",
+    ]);
+    // Support IDs already selected in existingPieces or used by essay 0 are stripped.
+    expect(normalized.commissionedPieces[0]?.supportCandidateIds).toEqual([
+      "bookmark-1",
+    ]);
+    expect(normalized.commissionedPieces[1]?.supportCandidateIds).toEqual([
+      "bookmark-2",
+    ]);
+    // Identical format on essay 1 flips to a contrasting format.
+    expect(normalized.commissionedPieces[0]?.format).toBe("deep_dive");
+    expect(normalized.commissionedPieces[1]?.format).toBe("field_note");
   });
 });

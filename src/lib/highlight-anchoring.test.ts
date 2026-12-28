@@ -151,4 +151,34 @@ describe("applyHighlights and unwrapHighlights", () => {
     ]);
     expect(collectTextNodes(article).fullText).toBe(fullText);
   });
+
+  test("skips data-highlight-ignore figures so inline visuals preserve identical highlight offsets", () => {
+    const plain = createArticle(
+      "<section><p>First section prose.</p></section><section><p>Second section conclusion.</p></section>",
+    );
+    const illustrated = createArticle(
+      '<section><p>First section prose.</p></section><figure data-highlight-ignore="true"><h3>Visual Explainer</h3><p>Diagram caption text that must not shift offsets.</p></figure><section><p>Second section conclusion.</p></section>',
+    );
+
+    const plainText = collectTextNodes(plain).fullText;
+    const illustratedText = collectTextNodes(illustrated).fullText;
+    expect(illustratedText).toBe(plainText);
+
+    const quote = "Second section conclusion";
+    const start = plainText.indexOf(quote);
+    applyHighlights(illustrated, [
+      {
+        _id: "hl_after_fig",
+        quote,
+        startOffset: start,
+        endOffset: start + quote.length,
+        color: "green",
+      },
+    ]);
+
+    const marks = Array.from(illustrated.querySelectorAll("mark[data-highlight-id]"));
+    expect(marks).toHaveLength(1);
+    expect(marks[0]?.textContent).toBe(quote);
+    expect(illustrated.querySelector("figure mark")).toBeNull();
+  });
 });

@@ -13,11 +13,15 @@ import type { ArticleHighlight, HighlightColor } from "@/lib/reader-api";
 
 export function ReaderHighlightsPanel({
   highlights,
+  emptyDescription = "Select any passage in this article to save a highlight.",
+  itemContext,
   onJumpToHighlight,
   onUpdateColor,
   onDelete,
 }: {
   highlights: ArticleHighlight[];
+  emptyDescription?: string;
+  itemContext?: (item: ArticleHighlight) => string | undefined;
   onJumpToHighlight: (highlightId: string) => void;
   onUpdateColor: (id: string, color: HighlightColor) => Promise<void> | void;
   onDelete: (id: string) => Promise<void> | void;
@@ -33,7 +37,7 @@ export function ReaderHighlightsPanel({
           headingLevel={3}
           icon={<Highlighter className="size-5" strokeWidth={1.75} />}
           title="No highlights yet"
-          description="Select any passage in this article to save a highlight."
+          description={emptyDescription}
           actions={
             <Button
               as={Link}
@@ -88,6 +92,7 @@ export function ReaderHighlightsPanel({
         {highlights.map((item) => {
           const isBusy = busyId === item._id;
           const color = item.color ?? "yellow";
+          const contextLabel = itemContext?.(item);
 
           return (
             <VStack
@@ -103,6 +108,17 @@ export function ReaderHighlightsPanel({
                 className="queue-focus highlight-accent block w-full rounded-r-sm pl-3 text-left transition-opacity hover:opacity-85"
                 data-color={color}
               >
+                {contextLabel ? (
+                  <Text
+                    as="span"
+                    maxLines={1}
+                    hasTruncateTooltip={false}
+                    color="secondary"
+                    className="mb-1 block text-[11px] font-medium"
+                  >
+                    {contextLabel}
+                  </Text>
+                ) : null}
                 <Text
                   as="span"
                   className="block font-serif text-[13.5px] leading-relaxed text-foreground"

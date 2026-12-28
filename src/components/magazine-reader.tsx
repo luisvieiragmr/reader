@@ -1,20 +1,85 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useMutation, useQuery } from "convex/react";
-import { ArrowUpRight, Loader2, RefreshCw } from "lucide-react";
+import { useConvexAuth, useMutation, useQuery } from "convex/react";
+import {
+  ArrowUpRight,
+  BookOpenText,
+  Highlighter,
+  Loader2,
+  PanelRight,
+  RefreshCw,
+} from "lucide-react";
 import { Button } from "@astryxdesign/core/Button";
 import { HStack, VStack } from "@astryxdesign/core/Stack";
 import { Text } from "@astryxdesign/core/Text";
 import { api } from "../../convex/_generated/api";
 import type { Id } from "../../convex/_generated/dataModel";
+import {
+  createMagazineHighlightAction,
+  deleteHighlightAction,
+  updateHighlightAction,
+} from "@/app/actions";
+import {
+  useAppChromeOverride,
+  type AppChromeOverride,
+  type ReaderMobileAction,
+} from "@/components/app-chrome";
 import { ArticleMarkdown } from "@/components/article-markdown";
+import { MagazineGraphic } from "@/components/magazine-graphic";
+import {
+  AppearanceControls,
+  ReaderSidePanel,
+} from "@/components/chrome/reader-side-panel";
+import { ConvexAuthMismatch } from "@/components/convex-auth-mismatch";
+import { HighlightPopover } from "@/components/highlight-popover";
+import { ReaderHighlightsPanel } from "@/components/reader-highlights-panel";
+import { useHighlightInteraction } from "@/components/use-highlight-interaction";
+import {
+  applyHighlights,
+  unwrapHighlights,
+  type SelectionAnchor,
+} from "@/lib/highlight-anchoring";
+import {
+  flashHighlightMark,
+  type HighlightTarget,
+} from "@/lib/highlight-interaction";
+import type {
+  ArticleHighlight,
+  HighlightColor,
+  MagazinePieceHighlights,
+} from "@/lib/reader-api";
+import type {
+  EditorialGraphic,
+  MagazinePrintRole,
+} from "../../shared/magazine-graphics";
 import {
   DEFAULT_MAGAZINE_STYLE_SLUG,
   MAGAZINE_ART_STYLES,
 } from "../../shared/magazine-styles";
+
+const EMPTY_HIGHLIGHTS: ArticleHighlight[] = [];
+
+type HighlightOverride =
+  | { kind: "upsert"; pieceId: string; highlight: ArticleHighlight }
+  | { kind: "color"; color: HighlightColor; baselineUpdatedAt: number }
+  | { kind: "delete" };
+
+function sortHighlights(items: ArticleHighlight[]): ArticleHighlight[] {
+  return [...items].sort(
+    (a, b) =>
+      a.startOffset - b.startOffset || a._creationTime - b._creationTime,
+  );
+}
 
 type IssueSummary = {
   _id: Id<"magazineIssues">;
@@ -30,6 +95,10 @@ type IssueSummary = {
   accentColor: string;
   coverUrl: string | null;
   coverAlt?: string;
+  openQuestions?: string[];
+  printStatus?: "idle" | "preparing" | "ready" | "failed";
+  printPreparedAt?: number;
+  printError?: string;
   error?: string;
   artError?: string;
 };
@@ -54,6 +123,10 @@ type PieceSummary = {
   wordCount: number;
   artUrl: string | null;
   artAlt?: string;
+  printRole?: MagazinePrintRole;
+  printDeck?: string;
+  pullQuote?: string;
+  graphic?: EditorialGraphic;
   highlights?: Array<{
     quote: string;
     note?: string;
@@ -141,13 +214,45 @@ function MarginaliaBody({ piece }: { piece: PieceSummary }) {
 
 function MagazinePieceView({
   piece,
+  highlights,
   registerRef,
+  registerBodyRef,
+  onBodyClick,
+  onBodyKeyDown,
 }: {
   piece: PieceSummary;
+  highlights: ArticleHighlight[];
   registerRef: (slug: string, el: HTMLElement | null) => void;
+  registerBodyRef: (pieceId: string, el: HTMLElement | null) => void;
+  onBodyClick: (event: React.MouseEvent<HTMLElement>) => void;
+  onBodyKeyDown: (event: React.KeyboardEvent<HTMLElement>) => void;
 }) {
+  const bodyRef = useRef<HTMLElement | null>(null);
   const meta = pieceMetaParts(piece);
   const hasMeta = Boolean(meta.author || meta.source);
+
+  const setBodyElement = useCallback(
+    (el: HTMLElement | null) => {
+      bodyRef.current = el;
+      registerBodyRef(piece._id, el);
+    },
+    [piece._id, registerBodyRef],
+  );
+
+  // Apply and cleanly unwrap DOM <mark> highlights around the memoized markdown tree.
+  useLayoutEffect(() => {
+    if (piece.kind === "marginalia") {
+      return;
+    }
+    const body = bodyRef.current;
+    if (!body) {
+      return;
+    }
+    applyHighlights(body, highlights);
+    return () => {
+      unwrapHighlights(body);
+    };
+  }, [piece._id, piece.kind, piece.bodyHtml, highlights]);
 
   return (
     <article
@@ -165,7 +270,7 @@ function MagazinePieceView({
               alt={piece.artAlt || piece.title}
               loading="lazy"
               decoding="async"
-              className="absolute inset-0 h-full w-full object-cover"
+              className="block h-auto w-full"
             />
           </section>
         </figure>
@@ -173,6 +278,9 @@ function MagazinePieceView({
 
       <header className="mag-piece-head">
         <h2 className="article-title">{piece.title}</h2>
+        {piece.printDeck ? (
+          <p className="mag-piece-deck">{piece.printDeck}</p>
+        ) : null}
         {hasMeta ? (
           <p className="article-meta mt-3">
             {meta.author ? <span>{meta.author}</span> : null}
@@ -202,7 +310,12 @@ function MagazinePieceView({
         <MarginaliaBody piece={piece} />
       ) : (
         <section className="mag-column">
-          <section className="article-body mag-prose">
+          <section
+            ref={setBodyElement}
+            className="article-body mag-prose"
+            onClick={onBodyClick}
+            onKeyDown={onBodyKeyDown}
+          >
             <ArticleMarkdown
               body={piece.bodyHtml}
               formatBrief={
@@ -210,44 +323,527 @@ function MagazinePieceView({
               }
             />
           </section>
+          {piece.graphic ? <MagazineGraphic graphic={piece.graphic} /> : null}
         </section>
       )}
     </article>
   );
 }
 
+type MagazineIssueData = {
+  issue: IssueSummary;
+  pieces: PieceSummary[];
+};
+
 export function MagazineReader({
   issueNumber,
+  initialData,
+  initialIssues,
+  initialHighlightsByPiece,
+  initialHighlightId,
+  loadError = null,
 }: {
   issueNumber?: number;
+  initialData?: MagazineIssueData | null;
+  initialIssues?: IssueSummary[];
+  initialHighlightsByPiece?: MagazinePieceHighlights[];
+  initialHighlightId?: string;
+  loadError?: string | null;
 }) {
   const router = useRouter();
-  const data = useQuery(
+  const { isLoading: isAuthLoading, isAuthenticated } = useConvexAuth();
+  const liveData = useQuery(
     api.magazine.getIssue,
-    typeof issueNumber === "number" ? { issueNumber } : {},
+    isAuthenticated
+      ? typeof issueNumber === "number"
+        ? { issueNumber }
+        : {}
+      : "skip",
   );
-  const allIssues = useQuery(api.magazine.listIssues, {});
+  const liveIssues = useQuery(
+    api.magazine.listIssues,
+    isAuthenticated ? {} : "skip",
+  );
   const requestGeneration = useMutation(api.magazine.requestIssueGeneration);
   const regenerateArtwork = useMutation(api.magazine.regenerateIssueArtwork);
+
+  const data = liveData !== undefined ? liveData : initialData;
+  const allIssues = liveIssues !== undefined ? liveIssues : initialIssues;
+  const issue = data?.issue ?? null;
+  const pieces = useMemo(() => data?.pieces ?? [], [data?.pieces]);
+
+  const liveHighlightsByPiece = useQuery(
+    api.highlights.listByMagazineIssue,
+    isAuthenticated && issue ? { issueId: issue._id } : "skip",
+  );
 
   const [activeSlug, setActiveSlug] = useState<string>("");
   const [busy, setBusy] = useState(false);
   const [regenBusy, setRegenBusy] = useState(false);
   const [selectedStyle, setSelectedStyle] = useState<string>("");
   const [actionError, setActionError] = useState<string | null>(null);
+  const [panelOpen, setPanelOpen] = useState(false);
+  const [panelTab, setPanelTab] = useState("highlights");
+  const [highlightBusy, setHighlightBusy] = useState(false);
+  const [highlightError, setHighlightError] = useState<string | null>(null);
+  const [overrideState, setOverrideState] = useState<{
+    issueId: string | null;
+    entries: Record<string, HighlightOverride>;
+  }>({ issueId: null, entries: {} });
+  const [jumpRequest, setJumpRequest] = useState<{
+    id: string;
+    seq: number;
+  } | null>(null);
 
   const pieceRefs = useRef<Map<string, HTMLElement>>(new Map());
+  const pieceBodyRefs = useRef<Map<string, HTMLElement>>(new Map());
+  const pagesRef = useRef<HTMLElement>(null);
+  const jumpedInitialRef = useRef<string | null>(null);
 
-  const issue = data?.issue ?? null;
-  const pieces = data?.pieces ?? [];
+  const activeOverrides = useMemo(
+    () => (overrideState.issueId === (issue?._id ?? null) ? overrideState.entries : {}),
+    [overrideState, issue?._id],
+  );
 
-  const registerRef = (slug: string, el: HTMLElement | null) => {
+  const setIssueOverrides = useCallback(
+    (
+      updater: (
+        current: Record<string, HighlightOverride>,
+      ) => Record<string, HighlightOverride>,
+    ) => {
+      const currentIssueId = issue?._id ?? null;
+      setOverrideState((prev) => {
+        const base = prev.issueId === currentIssueId ? prev.entries : {};
+        return {
+          issueId: currentIssueId,
+          entries: updater(base),
+        };
+      });
+    },
+    [issue?._id],
+  );
+
+  const { highlightsByPiece, allIssueHighlights, highlightMetaById } =
+    useMemo(() => {
+      const baseList =
+        liveHighlightsByPiece !== undefined
+          ? liveHighlightsByPiece
+          : (initialHighlightsByPiece ?? []);
+      const map = new Map<string, ArticleHighlight[]>();
+      for (const entry of baseList) {
+        map.set(entry.pieceId, [...entry.highlights]);
+      }
+
+      // Apply optimistic created/updated highlights.
+      for (const [id, override] of Object.entries(activeOverrides)) {
+        if (override.kind !== "upsert") {
+          continue;
+        }
+        const list = map.get(override.pieceId) ?? [];
+        const existingIdx = list.findIndex((item) => item._id === id);
+        if (existingIdx === -1) {
+          list.push(override.highlight);
+        } else if (
+          override.highlight.updatedAt >= list[existingIdx]!.updatedAt
+        ) {
+          list[existingIdx] = override.highlight;
+        }
+        map.set(override.pieceId, list);
+      }
+
+      const pieceTitleById = new Map<string, string>();
+      for (const piece of pieces) {
+        pieceTitleById.set(piece._id, piece.title);
+      }
+
+      const finalMap = new Map<string, ArticleHighlight[]>();
+      const flat: ArticleHighlight[] = [];
+      const meta = new Map<
+        string,
+        { pieceId: string; pieceTitle: string; highlight: ArticleHighlight }
+      >();
+
+      const orderedPieceIds = [
+        ...pieces.map((p) => p._id),
+        ...Array.from(map.keys()).filter((id) => !pieceTitleById.has(id)),
+      ];
+
+      for (const pieceId of orderedPieceIds) {
+        const raw = map.get(pieceId);
+        if (!raw || raw.length === 0) {
+          continue;
+        }
+        const merged: ArticleHighlight[] = [];
+        for (const item of raw) {
+          const override = activeOverrides[item._id];
+          if (override?.kind === "delete") {
+            continue;
+          }
+          const resolved =
+            override?.kind === "color" &&
+            item.updatedAt <= override.baselineUpdatedAt
+              ? { ...item, color: override.color }
+              : item;
+          merged.push(resolved);
+        }
+        if (merged.length === 0) {
+          continue;
+        }
+        const sorted = sortHighlights(merged);
+        finalMap.set(pieceId, sorted);
+        const pieceTitle = pieceTitleById.get(pieceId) ?? "";
+        for (const hl of sorted) {
+          flat.push(hl);
+          meta.set(hl._id, { pieceId, pieceTitle, highlight: hl });
+        }
+      }
+
+      return {
+        highlightsByPiece: finalMap,
+        allIssueHighlights: flat,
+        highlightMetaById: meta,
+      };
+    }, [liveHighlightsByPiece, initialHighlightsByPiece, activeOverrides, pieces]);
+
+  const registerRef = useCallback((slug: string, el: HTMLElement | null) => {
     if (el) {
       pieceRefs.current.set(slug, el);
     } else {
       pieceRefs.current.delete(slug);
     }
-  };
+  }, []);
+
+  const registerBodyRef = useCallback(
+    (pieceId: string, el: HTMLElement | null) => {
+      if (el) {
+        pieceBodyRefs.current.set(pieceId, el);
+      } else {
+        pieceBodyRefs.current.delete(pieceId);
+      }
+    },
+    [],
+  );
+
+  const getHighlightTargets = useCallback((): HighlightTarget[] => {
+    const targets: HighlightTarget[] = [];
+    for (const [key, element] of pieceBodyRefs.current.entries()) {
+      targets.push({ key, element });
+    }
+    return targets;
+  }, []);
+
+  const findHighlightById = useCallback(
+    (id: string) => {
+      const found = highlightMetaById.get(id);
+      return found
+        ? { targetKey: found.pieceId, highlight: found.highlight }
+        : null;
+    },
+    [highlightMetaById],
+  );
+
+  const {
+    activePopover,
+    popoverKey,
+    closePopover,
+    handleContainerClick,
+    handleContainerKeyDown,
+  } = useHighlightInteraction({
+    getTargets: getHighlightTargets,
+    findHighlightById,
+    busy: highlightBusy,
+    resetKey: issue?._id ?? "none",
+  });
+
+  const openPanel = useCallback((tab: string) => {
+    setPanelTab(tab);
+    setPanelOpen(true);
+  }, []);
+
+  const handleCreateHighlight = useCallback(
+    async (
+      pieceId: string,
+      {
+        anchor,
+        color,
+      }: {
+        anchor: SelectionAnchor;
+        color: HighlightColor;
+      },
+    ): Promise<boolean> => {
+      if (!issue) {
+        return false;
+      }
+      setHighlightBusy(true);
+      setHighlightError(null);
+      try {
+        const result = await createMagazineHighlightAction({
+          pieceId,
+          quote: anchor.quote,
+          prefix: anchor.prefix || undefined,
+          suffix: anchor.suffix || undefined,
+          startOffset: anchor.startOffset,
+          endOffset: anchor.endOffset,
+          color,
+          issueNumber: issue.issueNumber,
+        });
+        if ("error" in result) {
+          setHighlightError(result.error);
+          return false;
+        }
+        setIssueOverrides((current) => ({
+          ...current,
+          [result.highlight._id]: {
+            kind: "upsert",
+            pieceId,
+            highlight: result.highlight,
+          },
+        }));
+        return true;
+      } catch (caught) {
+        setHighlightError(
+          caught instanceof Error
+            ? caught.message
+            : "Could not save highlight.",
+        );
+        return false;
+      } finally {
+        setHighlightBusy(false);
+      }
+    },
+    [issue, setIssueOverrides],
+  );
+
+  const handleUpdateHighlightColor = useCallback(
+    async (id: string, color: HighlightColor): Promise<boolean> => {
+      const meta = highlightMetaById.get(id);
+      if (!meta || !issue) {
+        return false;
+      }
+      setHighlightBusy(true);
+      setHighlightError(null);
+      const previousOverride = activeOverrides[id];
+      setIssueOverrides((current) => ({
+        ...current,
+        [id]: {
+          kind: "color",
+          color,
+          baselineUpdatedAt: meta.highlight.updatedAt,
+        },
+      }));
+      try {
+        const result = await updateHighlightAction(id, {
+          color,
+          articleId: meta.highlight.articleId,
+          issueNumber: issue.issueNumber,
+        });
+        if ("error" in result) {
+          setIssueOverrides((current) => {
+            const next = { ...current };
+            if (previousOverride) {
+              next[id] = previousOverride;
+            } else {
+              delete next[id];
+            }
+            return next;
+          });
+          setHighlightError(result.error);
+          return false;
+        }
+        setIssueOverrides((current) => ({
+          ...current,
+          [id]: {
+            kind: "upsert",
+            pieceId: meta.pieceId,
+            highlight: result.highlight,
+          },
+        }));
+        return true;
+      } catch (caught) {
+        setIssueOverrides((current) => {
+          const next = { ...current };
+          if (previousOverride) {
+            next[id] = previousOverride;
+          } else {
+            delete next[id];
+          }
+          return next;
+        });
+        setHighlightError(
+          caught instanceof Error
+            ? caught.message
+            : "Could not update highlight.",
+        );
+        return false;
+      } finally {
+        setHighlightBusy(false);
+      }
+    },
+    [activeOverrides, highlightMetaById, issue, setIssueOverrides],
+  );
+
+  const handleDeleteHighlight = useCallback(
+    async (id: string): Promise<boolean> => {
+      const meta = highlightMetaById.get(id);
+      if (!issue) {
+        return false;
+      }
+      setHighlightBusy(true);
+      setHighlightError(null);
+      const previousOverride = activeOverrides[id];
+      setIssueOverrides((current) => ({
+        ...current,
+        [id]: { kind: "delete" },
+      }));
+      try {
+        const result = await deleteHighlightAction(
+          id,
+          meta?.highlight.articleId,
+          issue.issueNumber,
+        );
+        if ("error" in result) {
+          setIssueOverrides((current) => {
+            const next = { ...current };
+            if (previousOverride) {
+              next[id] = previousOverride;
+            } else {
+              delete next[id];
+            }
+            return next;
+          });
+          setHighlightError(result.error);
+          return false;
+        }
+        return true;
+      } catch (caught) {
+        setIssueOverrides((current) => {
+          const next = { ...current };
+          if (previousOverride) {
+            next[id] = previousOverride;
+          } else {
+            delete next[id];
+          }
+          return next;
+        });
+        setHighlightError(
+          caught instanceof Error
+            ? caught.message
+            : "Could not delete highlight.",
+        );
+        return false;
+      } finally {
+        setHighlightBusy(false);
+      }
+    },
+    [activeOverrides, highlightMetaById, issue, setIssueOverrides],
+  );
+
+  const handleJumpToHighlight = useCallback((id: string) => {
+    setPanelOpen(false);
+    setJumpRequest((prev) => ({ id, seq: (prev?.seq ?? 0) + 1 }));
+  }, []);
+
+  // Jump to initial highlight from URL (?highlight=...) once applied.
+  useEffect(() => {
+    if (!initialHighlightId || jumpedInitialRef.current === initialHighlightId) {
+      return;
+    }
+    const pages = pagesRef.current;
+    if (!pages || !highlightMetaById.has(initialHighlightId)) {
+      return;
+    }
+    jumpedInitialRef.current = initialHighlightId;
+    const frame = requestAnimationFrame(() => {
+      flashHighlightMark(pages, initialHighlightId);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [initialHighlightId, highlightMetaById]);
+
+  // Jump to a highlight requested from the sidebar.
+  useEffect(() => {
+    if (!jumpRequest) {
+      return;
+    }
+    const pages = pagesRef.current;
+    if (!pages) {
+      return;
+    }
+    flashHighlightMark(pages, jumpRequest.id);
+  }, [jumpRequest]);
+
+  const panelTabs = useMemo(
+    () => [
+      {
+        id: "highlights",
+        label: "Highlights",
+        content: (
+          <ReaderHighlightsPanel
+            highlights={allIssueHighlights}
+            emptyDescription="Select any passage in this issue to save a highlight."
+            itemContext={(item) => highlightMetaById.get(item._id)?.pieceTitle}
+            onJumpToHighlight={handleJumpToHighlight}
+            onUpdateColor={async (id, color) => {
+              await handleUpdateHighlightColor(id, color);
+            }}
+            onDelete={async (id) => {
+              await handleDeleteHighlight(id);
+            }}
+          />
+        ),
+      },
+      {
+        id: "appearance",
+        label: "Appearance",
+        content: <AppearanceControls />,
+      },
+    ],
+    [
+      allIssueHighlights,
+      highlightMetaById,
+      handleJumpToHighlight,
+      handleUpdateHighlightColor,
+      handleDeleteHighlight,
+    ],
+  );
+
+  const mobileActions = useMemo<ReaderMobileAction[] | undefined>(() => {
+    if (!issue) {
+      return undefined;
+    }
+    return [
+      {
+        id: "highlights",
+        label: "Highlights",
+        meta:
+          allIssueHighlights.length > 0
+            ? String(allIssueHighlights.length)
+            : undefined,
+        icon: <Highlighter className="size-3.5" strokeWidth={1.8} />,
+        onSelect: () => openPanel("highlights"),
+      },
+      {
+        id: "appearance",
+        label: "Appearance",
+        meta: "Aa",
+        icon: <PanelRight className="size-3.5" strokeWidth={1.8} />,
+        onSelect: () => openPanel("appearance"),
+      },
+      {
+        id: "print-edition",
+        label: "Print Edition (A5)",
+        meta: "PDF",
+        icon: <BookOpenText className="size-3.5" strokeWidth={1.8} />,
+        onSelect: () => router.push(`/magazine/${issue.issueNumber}/print`),
+      },
+    ];
+  }, [issue, allIssueHighlights.length, openPanel, router]);
+
+  const chromeOverride = useMemo<AppChromeOverride>(
+    () => (mobileActions ? { mobileActions } : {}),
+    [mobileActions],
+  );
+
+  useAppChromeOverride(chromeOverride);
 
   useEffect(() => {
     const elements = Array.from(pieceRefs.current.values());
@@ -278,6 +874,14 @@ export function MagazineReader({
   }, [issue?._id, pieces.length]);
 
   async function onGenerateNewIssue(styleSlug?: string) {
+    if (!isAuthenticated) {
+      setActionError(
+        isAuthLoading
+          ? "Connecting to Convex… try again in a moment."
+          : "Convex session is not connected yet. Reload the page and try again.",
+      );
+      return;
+    }
     setBusy(true);
     setActionError(null);
     try {
@@ -299,6 +903,14 @@ export function MagazineReader({
   }
 
   async function onRegenerateArt(targetIssue: IssueSummary) {
+    if (!isAuthenticated) {
+      setActionError(
+        isAuthLoading
+          ? "Connecting to Convex… try again in a moment."
+          : "Convex session is not connected yet. Reload the page and try again.",
+      );
+      return;
+    }
     setRegenBusy(true);
     setActionError(null);
     try {
@@ -315,8 +927,34 @@ export function MagazineReader({
     }
   }
 
-  // Loading state while Convex hydrates
+  if (loadError && data === undefined) {
+    return (
+      <section className="magazine-reader" data-mag-style="bauhaus">
+        <VStack
+          gap={4}
+          hAlign="center"
+          vAlign="center"
+          className="min-h-[calc(100svh-8rem)] px-6 text-center"
+        >
+          <Text as="p" className="max-w-md text-[14px] text-destructive" role="alert">
+            {loadError}
+          </Text>
+          <Button
+            label="Reload"
+            variant="ghost"
+            size="sm"
+            onClick={() => router.refresh()}
+          />
+        </VStack>
+      </section>
+    );
+  }
+
+  // Loading state while Convex hydrates (only reached if server data wasn't preloaded)
   if (data === undefined || allIssues === undefined) {
+    if (!isAuthLoading && !isAuthenticated) {
+      return <ConvexAuthMismatch />;
+    }
     return (
       <section className="magazine-reader" data-mag-style="bauhaus">
         <VStack
@@ -428,6 +1066,17 @@ export function MagazineReader({
             <span>{issueNumLabel}</span>
             <span aria-hidden="true"> · </span>
             <span>{issue.dateLabel}</span>
+            {!isGenerating ? (
+              <>
+                <span aria-hidden="true"> · </span>
+                <Link
+                  href={`/magazine/${issue.issueNumber}/print`}
+                  className="underline decoration-border underline-offset-4 transition-colors hover:text-foreground"
+                >
+                  Print Edition (A5)
+                </Link>
+              </>
+            ) : null}
           </p>
 
           {isGenerating ? (
@@ -543,16 +1192,58 @@ export function MagazineReader({
 
       {/* Continuous Scroll Edition */}
       {pieces.length > 0 ? (
-        <section className="mag-pages">
+        <section ref={pagesRef} className="mag-pages">
           {pieces.map((piece) => (
             <MagazinePieceView
               key={piece._id}
               piece={piece}
+              highlights={highlightsByPiece.get(piece._id) ?? EMPTY_HIGHLIGHTS}
               registerRef={registerRef}
+              registerBodyRef={registerBodyRef}
+              onBodyClick={handleContainerClick}
+              onBodyKeyDown={handleContainerKeyDown}
             />
           ))}
         </section>
       ) : null}
+
+      {activePopover && popoverKey ? (
+        <HighlightPopover
+          key={popoverKey}
+          state={activePopover}
+          layout={activePopover.layout}
+          busy={highlightBusy}
+          error={highlightError}
+          onCreate={async (input) => {
+            const ok = await handleCreateHighlight(
+              activePopover.targetKey,
+              input,
+            );
+            if (ok) {
+              window.getSelection()?.removeAllRanges();
+              closePopover();
+            }
+          }}
+          onUpdateColor={async (id, color) => {
+            await handleUpdateHighlightColor(id, color);
+          }}
+          onDelete={async (id) => {
+            const ok = await handleDeleteHighlight(id);
+            if (ok) {
+              closePopover();
+            }
+          }}
+          onClose={closePopover}
+        />
+      ) : null}
+
+      <ReaderSidePanel
+        isOpen={panelOpen}
+        onClose={() => setPanelOpen(false)}
+        tabs={panelTabs}
+        activeTab={panelTab}
+        onTabChange={setPanelTab}
+      />
 
       {/* Quiet Closing, Issues Shelf, & Manual Generation Control */}
       <footer className="mag-closing">
@@ -638,18 +1329,27 @@ export function MagazineReader({
                 onClick={() => onGenerateNewIssue(selectedStyle || undefined)}
               />
               {!isGenerating ? (
-                <button
-                  type="button"
-                  disabled={regenBusy}
-                  onClick={() => onRegenerateArt(issue)}
-                  className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-lg px-3 text-[12.5px] text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-50"
-                >
-                  <RefreshCw
-                    className={`size-3.5 ${regenBusy ? "animate-spin" : ""}`}
-                    strokeWidth={1.7}
-                  />
-                  <span>Re-illustrate</span>
-                </button>
+                <>
+                  <Link
+                    href={`/magazine/${issue.issueNumber}/print`}
+                    className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-border bg-card px-3 text-[12.5px] text-foreground transition-colors hover:bg-muted"
+                  >
+                    <BookOpenText className="size-3.5" strokeWidth={1.7} />
+                    <span>Print Edition (A5)</span>
+                  </Link>
+                  <button
+                    type="button"
+                    disabled={regenBusy}
+                    onClick={() => onRegenerateArt(issue)}
+                    className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-lg px-3 text-[12.5px] text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-50"
+                  >
+                    <RefreshCw
+                      className={`size-3.5 ${regenBusy ? "animate-spin" : ""}`}
+                      strokeWidth={1.7}
+                    />
+                    <span>Re-illustrate</span>
+                  </button>
+                </>
               ) : null}
             </HStack>
           </VStack>

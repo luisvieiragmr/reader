@@ -15,7 +15,21 @@ const nextConfig: NextConfig = {
       { protocol: "http", hostname: "**" },
     ],
   },
-  serverExternalPackages: ["@extractus/article-extractor", "unpdf", "pdfjs-dist"],
+  outputFileTracingIncludes: {
+    "/**/magazine/*/{print,pdf}": [
+      "./node_modules/@fontsource-variable/*/files/*-latin-wght-*.woff2",
+      "./node_modules/geist/dist/fonts/geist-mono/GeistMono-Variable.woff2",
+      "./public/vendor/paged.min.js",
+    ],
+  },
+  serverExternalPackages: [
+    "@extractus/article-extractor",
+    "unpdf",
+    "pdfjs-dist",
+    "playwright-core",
+    "pdf-lib",
+    "qrcode",
+  ],
   turbopack: {
     rules: {
       "*.css": {

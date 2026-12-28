@@ -72,7 +72,11 @@ export function SavedHighlightsSection({
     const previous = highlights;
     setHighlights((current) => current.filter((row) => row._id !== item._id));
     try {
-      const result = await deleteHighlightAction(item._id, item.articleId);
+      const result = await deleteHighlightAction(
+        item._id,
+        item.articleId,
+        item.magazineIssueNumber,
+      );
       if ("error" in result) {
         setHighlights(previous);
         setError(result.error);
@@ -96,7 +100,7 @@ export function SavedHighlightsSection({
           headingLevel={2}
           icon={<Highlighter className="size-6" strokeWidth={1.75} />}
           title="No highlights yet"
-          description="Select any passage while reading an article to save a highlight."
+          description="Select any passage while reading an article or magazine to save a highlight."
           actions={
             hasSavedArticles ? (
               <Button
@@ -178,7 +182,15 @@ export function SavedHighlightsSection({
         {visibleHighlights.map((item) => {
           const color = item.color ?? "yellow";
           const isBusy = busyId === item._id;
-          const href = `/read/${item.articleId}?highlight=${encodeURIComponent(item._id)}`;
+          const href = item.articleId
+            ? `/read/${item.articleId}?highlight=${encodeURIComponent(item._id)}`
+            : typeof item.magazineIssueNumber === "number"
+              ? `/magazine/${item.magazineIssueNumber}?highlight=${encodeURIComponent(item._id)}${
+                  item.magazinePieceSlug
+                    ? `#${encodeURIComponent(item.magazinePieceSlug)}`
+                    : ""
+                }`
+              : `/magazine?highlight=${encodeURIComponent(item._id)}`;
           const articleTitle = cleanDisplayText(item.articleTitle);
           const source = cleanDisplayText(
             hostOf(item.articleUrl) ||

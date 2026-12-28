@@ -4,7 +4,11 @@ import { memo, useMemo, useState, type ComponentProps } from "react";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { cleanMarkdownText, htmlToMarkdown, isHtmlBody } from "@/lib/html-to-markdown";
-import { imageSlot, resizedImage } from "@/lib/resized-image";
+import {
+  imageSlot,
+  isDirectStorageImage,
+  resizedImage,
+} from "@/lib/resized-image";
 import { formatBriefParagraphs } from "../../shared/research-article";
 
 const remarkPlugins = [remarkGfm];
@@ -42,7 +46,10 @@ function isSvgUrl(url: string): boolean {
 
 function ArticleImage({ src, alt }: { src: string; alt: string }) {
   const [directFallbackFor, setDirectFallbackFor] = useState<string>();
-  const useDirect = isSvgUrl(src) || directFallbackFor === src;
+  const useDirect =
+    isSvgUrl(src) ||
+    isDirectStorageImage(src) ||
+    directFallbackFor === src;
 
   return (
     // Article images can come from any source site.

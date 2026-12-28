@@ -43,7 +43,10 @@ type TextNodeSpan = {
 function isSkippedTextNode(node: Text): boolean {
   let parent = node.parentElement;
   while (parent) {
-    if (SKIPPED_PARENTS.has(parent.tagName)) {
+    if (
+      SKIPPED_PARENTS.has(parent.tagName) ||
+      parent.hasAttribute("data-highlight-ignore")
+    ) {
       return true;
     }
     parent = parent.parentElement;

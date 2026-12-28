@@ -7,6 +7,7 @@ import { SettingsView, type XBookmarksNotice } from "@/components/settings-view"
 import { readerErrorMessage } from "@/lib/convex-request";
 import {
   openViewer,
+  readDevMagazineCronControl,
   readLearnedInterests,
   readPreferences,
   readXConnectionStatus,
@@ -67,19 +68,24 @@ async function SettingsContent({
 
   const safariEnabled = (process.env.SAFARI_EXTENSION_SECRET?.length ?? 0) >= 32;
   const xEnabled = isXBookmarksConfigured();
+  const isDev = process.env.NODE_ENV === "development";
   const resolvedSearchParams = await searchParams;
   const xNotice = parseXNotice(resolvedSearchParams);
 
-  const [{ settings, loadError }, learned, xConnection] = await Promise.all([
-    readPreferences(viewer.convex)
-      .then((settings) => ({ settings, loadError: null }))
-      .catch((error: unknown) => ({
-        settings: null,
-        loadError: readerErrorMessage(error, "Could not load settings."),
-      })),
-    readLearnedInterests(viewer.convex).catch(() => null),
-    readXConnectionStatus(viewer.convex).catch(() => null),
-  ]);
+  const [{ settings, loadError }, learned, xConnection, devMagazineCron] =
+    await Promise.all([
+      readPreferences(viewer.convex)
+        .then((settings) => ({ settings, loadError: null }))
+        .catch((error: unknown) => ({
+          settings: null,
+          loadError: readerErrorMessage(error, "Could not load settings."),
+        })),
+      readLearnedInterests(viewer.convex).catch(() => null),
+      readXConnectionStatus(viewer.convex).catch(() => null),
+      isDev
+        ? readDevMagazineCronControl(viewer.convex).catch(() => null)
+        : Promise.resolve(null),
+    ]);
   return (
     <SettingsView
       settings={settings}
@@ -89,6 +95,7 @@ async function SettingsContent({
       xEnabled={xEnabled}
       xConnection={xConnection}
       xNotice={xNotice}
+      devMagazineCron={devMagazineCron}
     />
   );
 }

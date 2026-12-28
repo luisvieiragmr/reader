@@ -6,6 +6,8 @@ import schema from "./schema";
 
 const planBriefMock = vi.fn();
 const writeResearchArticleMock = vi.fn();
+const planBriefVisualsMock = vi.fn();
+const generateNanoBananaArtworkMock = vi.fn();
 
 vi.mock("../shared/research-infer", () => ({
   planBrief: (...args: unknown[]) => planBriefMock(...args),
@@ -14,6 +16,23 @@ vi.mock("../shared/research-infer", () => ({
 vi.mock("../shared/research-search", () => ({
   writeResearchArticle: (...args: unknown[]) => writeResearchArticleMock(...args),
 }));
+
+vi.mock("../shared/brief-illustrations", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../shared/brief-illustrations")>();
+  return {
+    ...actual,
+    planBriefVisuals: (...args: unknown[]) => planBriefVisualsMock(...args),
+  };
+});
+
+vi.mock("../shared/magazine-art", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../shared/magazine-art")>();
+  return {
+    ...actual,
+    generateNanoBananaArtwork: (...args: unknown[]) =>
+      generateNanoBananaArtworkMock(...args),
+  };
+});
 
 const modules = import.meta.glob("./**/*.ts");
 
@@ -24,13 +43,17 @@ const T0 = Date.parse("2026-11-15T10:00:00Z");
 const HOUR = 60 * 60 * 1000;
 
 beforeEach(() => {
+  vi.useFakeTimers();
   planBriefMock.mockReset();
   writeResearchArticleMock.mockReset();
+  planBriefVisualsMock.mockReset();
+  generateNanoBananaArtworkMock.mockReset();
   vi.stubEnv("EXA_API_KEY", "exa-test-key");
   vi.stubEnv("OPENAI_API_KEY", "openai-test-key");
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllEnvs();
 });
 
@@ -108,6 +131,7 @@ test("runForUser passes recentRuns, topics, learned/muted topics, and supportArt
   planBriefMock.mockResolvedValue({
     subject: "Production SQLite write concurrency and replication",
     domain: "databases",
+    editorialAngle: "Why WAL checkpoint pressure changes replication trade-offs.",
     slot: "deepening",
     format: "debate_map",
     supportIds: [articleA, articleB],
@@ -147,6 +171,7 @@ test("runForUser passes recentRuns, topics, learned/muted topics, and supportArt
   expect(writeResearchArticleMock).toHaveBeenCalledWith({
     apiKey: "exa-test-key",
     subject: "Production SQLite write concurrency and replication",
+    editorialAngle: "Why WAL checkpoint pressure changes replication trade-offs.",
     slot: "deepening",
     format: "debate_map",
     topics: ["Databases", "SQLite"],
@@ -349,4 +374,206 @@ test("runForUser can run a topic_radar brief when signals are sparse but topics 
   expect(recent).toHaveLength(1);
   expect(recent[0].slot).toBe("topic_radar");
   expect(recent[0].format).toBe("state_of_play");
+
+  const scheduled = await t.run(async (ctx) =>
+    ctx.db.system.query("_scheduled_functions").take(10),
+  );
+  expect(
+    scheduled.some((job) => job.name.includes("illustrateBrief")),
+  ).toBe(true);
+});
+
+test("illustrateBrief stores 16:9 intro lithograph, vector flow diagram, and explanatory plate and resolves URLs on read", async () => {
+  vi.stubEnv("GEMINI_API_KEY", "gemini-test-key");
+  const t = convexTest(schema, modules);
+  const user = t.withIdentity({ issuer, subject, tokenIdentifier: userId });
+
+  const articleId = await t.run(async (ctx) => {
+    const id = await ctx.db.insert("articles", {
+      userId,
+      url: "urn:reader:brief:2026-11-15-1000",
+      title: "Why WAL Checkpoints Stall Under Burst Writes",
+      source: "Brief",
+      publishedAt: T0,
+      excerpt: "Long-lived readers pin older WAL frames.",
+      bodyHtml: [
+        "Every busy SQLite deployment hits the same quiet cliff.",
+        "",
+        "## Inside the WAL ring",
+        "",
+        "Writers append sequentially while checkpoints wait on readers.",
+        "",
+        "## Streaming replication trade-offs",
+        "",
+        "Litestream ships WAL frames asynchronously.",
+        "",
+        "## Sources",
+        "",
+        "- [SQLite](https://sqlite.org/wal.html)",
+      ].join("\n"),
+      wordCount: 42,
+      origin: "brief",
+    });
+    await ctx.db.insert("researchRuns", {
+      userId,
+      from: T0 - HOUR,
+      to: T0,
+      status: "done",
+      subject: "SQLite WAL concurrency",
+      format: "deep_dive",
+      articleId: id,
+    });
+    return id;
+  });
+
+  planBriefVisualsMock.mockResolvedValue({
+    accent: "slate",
+    intro: {
+      visualBrief: "Stone sluice gate holding back layered archival ink rings.",
+      alt: "Editorial ink lithograph of layered rings behind a sluice gate.",
+    },
+    explainers: [
+      {
+        kind: "graphic",
+        afterHeading: "Inside the WAL ring",
+        graphic: {
+          kind: "flow",
+          title: "How checkpoints stall",
+          steps: [
+            { stage: "Append", detail: "Writes land in the WAL file.", arrowLabel: "grows" },
+            { stage: "Pin", detail: "A slow reader holds an older frame.", arrowLabel: "blocks" },
+            { stage: "Stall", detail: "Truncation waits until the reader finishes." },
+          ],
+        },
+      },
+      {
+        kind: "plate",
+        afterHeading: "Streaming replication trade-offs",
+        title: "Async frame shipping vs quorum writes",
+        caption: "Single-writer log shipping avoids write-path coordination latency.",
+        alt: "Diagrammatic lithograph contrasting async log shipping and quorum writes.",
+        visualBrief: "Paired ink cutaway contrasting a single river channel and a three-gate lock.",
+      },
+    ],
+  });
+
+  const fakePng = new Uint8Array([137, 80, 78, 71]);
+  generateNanoBananaArtworkMock
+    .mockResolvedValueOnce({
+      bytes: fakePng,
+      base64: Buffer.from(fakePng).toString("base64"),
+      mimeType: "image/png",
+      model: "gemini-2.5-flash-image",
+    })
+    .mockResolvedValueOnce({
+      bytes: fakePng,
+      base64: Buffer.from(fakePng).toString("base64"),
+      mimeType: "image/png",
+      model: "gemini-2.5-flash-image",
+    });
+
+  await t.action(internal.researchAction.illustrateBrief, {
+    userId,
+    articleId,
+  });
+
+  expect(generateNanoBananaArtworkMock).toHaveBeenCalledTimes(2);
+  expect(generateNanoBananaArtworkMock.mock.calls[0]?.[0]).toMatchObject({
+    apiKey: "gemini-test-key",
+    aspectRatio: "16:9",
+  });
+  expect(generateNanoBananaArtworkMock.mock.calls[1]?.[0]).toMatchObject({
+    apiKey: "gemini-test-key",
+    aspectRatio: "16:9",
+    referenceImage: expect.objectContaining({ mimeType: "image/png" }),
+  });
+
+  const detail = await user.query(api.articles.get, { id: articleId });
+  expect(detail?.imageUrl).toBeTruthy();
+  expect(detail?.introArtAlt).toBe(
+    "Editorial ink lithograph of layered rings behind a sluice gate.",
+  );
+  expect(detail?.briefAccent).toBe("slate");
+  expect(detail?.briefVisuals).toHaveLength(2);
+  expect(detail?.briefVisuals?.[0]).toMatchObject({
+    kind: "graphic",
+    afterHeading: "Inside the WAL ring",
+    graphic: expect.objectContaining({ kind: "flow", title: "How checkpoints stall" }),
+  });
+  expect(detail?.briefVisuals?.[1]).toMatchObject({
+    kind: "plate",
+    afterHeading: "Streaming replication trade-offs",
+    title: "Async frame shipping vs quorum writes",
+  });
+  if (detail?.briefVisuals?.[1]?.kind === "plate") {
+    expect(detail.briefVisuals[1].imageUrl).toBeTruthy();
+  }
+
+  // Feed summaries expose the intro illustration URL as imageUrl.
+  const briefs = await user.query(api.articles.listBriefs, {});
+  expect(briefs[0]?.imageUrl).toBe(detail?.imageUrl);
+});
+
+test("illustrateBrief still saves vector diagrams when GEMINI_API_KEY is missing", async () => {
+  vi.stubEnv("GEMINI_API_KEY", "");
+  const t = convexTest(schema, modules);
+  const user = t.withIdentity({ issuer, subject, tokenIdentifier: userId });
+
+  const articleId = await t.run(async (ctx) =>
+    ctx.db.insert("articles", {
+      userId,
+      url: "urn:reader:brief:2026-11-15-2000",
+      title: "Compiler Pipeline Trade-offs",
+      source: "Brief",
+      publishedAt: T0,
+      bodyHtml: "## Frontend vs backend\n\nTwo competing camps.",
+      wordCount: 10,
+      origin: "brief",
+    }),
+  );
+
+  planBriefVisualsMock.mockResolvedValue({
+    accent: "moss",
+    intro: {
+      visualBrief: "Editorial lithograph of interlocking brass gears.",
+      alt: "Lithograph of interlocking gears.",
+    },
+    explainers: [
+      {
+        kind: "graphic",
+        afterHeading: "Frontend vs backend",
+        graphic: {
+          kind: "comparison",
+          title: "IR design trade-offs",
+          leftLabel: "High-level IR",
+          rightLabel: "Low-level IR",
+          rows: [
+            { dimension: "Compile speed", left: "Faster early passes", right: "Heavier lowering" },
+            { dimension: "Peak codegen", left: "Limited target tuning", right: "Stronger vectorization" },
+          ],
+        },
+      },
+      {
+        kind: "plate",
+        afterHeading: "Frontend vs backend",
+        title: "Skipped without Gemini key",
+        caption: "Should not crash when image key is absent.",
+        alt: "Skipped plate.",
+        visualBrief: "Skipped plate brief.",
+      },
+    ],
+  });
+
+  await t.action(internal.researchAction.illustrateBrief, {
+    userId,
+    articleId,
+  });
+
+  expect(generateNanoBananaArtworkMock).not.toHaveBeenCalled();
+
+  const detail = await user.query(api.articles.get, { id: articleId });
+  expect(detail?.imageUrl).toBeUndefined();
+  expect(detail?.briefAccent).toBe("moss");
+  expect(detail?.briefVisuals).toHaveLength(1);
+  expect(detail?.briefVisuals?.[0]?.kind).toBe("graphic");
 });

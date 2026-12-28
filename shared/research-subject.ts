@@ -64,6 +64,7 @@ export type SubjectAnswer = {
 export type BriefCandidate = {
   subject: string;
   domain: string;
+  editorialAngle?: string;
   intentType: IntentType;
   slot: BriefSlot;
   support: number[];
@@ -77,6 +78,7 @@ export type BriefPlanAnswer = {
 export type PlannedBrief = {
   subject: string;
   domain: string;
+  editorialAngle?: string;
   slot: BriefSlot;
   format: BriefFormat;
   supportIds: string[];
@@ -189,12 +191,13 @@ Classify each candidate's intentType honestly:
 
 Propose up to 3 distinct candidates (different domains, ordered best-first, prioritizing the requested preferred slots when strong candidates exist).
 For each candidate:
-- subject: short plain phrase (8-160 chars), specific enough to research on the web. Never copy an article title. Never ask a question.
+- subject: short plain phrase (8-160 chars), specific enough to research on the web. Never copy an article title. Never ask a question. Never refer to the reader or user.
 - domain: normalized 1-3 word coarse domain slug in lowercase kebab-case (e.g. "ai-infrastructure", "databases", "urban-design", "consumer-hardware").
+- editorialAngle: 1 to 2 concrete sentences naming the specific puzzle, mechanism, historical turn, or tension worth investigating — standalone editorial direction, never mentioning the reader or their reading history.
 - intentType: enduring_curiosity | developing_story | ephemeral_task.
 - slot: deepening | topic_radar | cross_pollination | adjacent.
 - support: 1-based article indices from the list that ground this candidate (at least 2 for deepening; empty array allowed for topic_radar/cross_pollination/adjacent).
-- recommendedFormat: choose the best editorial lens — "deep_dive" (mechanisms & evidence), "debate_map" (steelmanning competing viewpoints), "state_of_play" (what changed in the last 30-90 days), or "field_note" (tighter focused synthesis).
+- recommendedFormat: choose the editorial lens that fits the material — "deep_dive" (mechanisms, craft, history, or concrete cases), "debate_map" (living competing viewpoints and empirical fault lines), "state_of_play" (how a recent shift actually unfolded and its downstream consequences), or "field_note" (a tighter dispatch around one sharp detail, anomaly, or parallel).
 
 If nothing genuinely worthwhile exists, return an empty candidates array.
 
@@ -513,11 +516,15 @@ export function selectPlannedBrief(
     }
 
     const format = pickFormat(candidate.recommendedFormat, candidate.slot, lastFormat);
+    const editorialAngle = candidate.editorialAngle
+      ? clean(candidate.editorialAngle).slice(0, 320)
+      : undefined;
     const slotRank = preferredOrder.indexOf(candidate.slot);
     validCandidates.push({
       planned: {
         subject,
         domain,
+        ...(editorialAngle ? { editorialAngle } : {}),
         slot: candidate.slot,
         format,
         supportIds,

@@ -5,9 +5,9 @@ import { useRouter } from "next/navigation";
 import { CommandPalette } from "@astryxdesign/core/CommandPalette";
 import { HStack, VStack } from "@astryxdesign/core/Stack";
 import { Text } from "@astryxdesign/core/Text";
-import type { SearchSource, SearchableItem } from "@astryxdesign/core/Typeahead/utils";
 import {
   Bookmark,
+  BookOpen,
   FileText,
   Highlighter,
   Home,
@@ -20,38 +20,21 @@ import {
   THEME_LABELS,
   THEME_ORDER,
   useAppearance,
-  type QueueThemeMode,
 } from "@/lib/appearance";
+import {
+  cancelHybridPaletteSearch,
+  createHybridPaletteRefs,
+  createHybridPaletteSearchSource,
+  type PaletteItem,
+  type PaletteItemData,
+} from "@/lib/palette-search-source";
 import {
   readerApi,
   type ArticleSummary,
   type FindSummary,
+  type LibrarySearchResponse,
 } from "@/lib/reader-api";
 import { cleanDisplayText, hostOf } from "../../../shared/text-clean";
-
-type PaletteAction =
-  | { kind: "navigate"; href: string }
-  | { kind: "external"; href: string }
-  | { kind: "save-url" }
-  | { kind: "theme"; theme: QueueThemeMode };
-
-type PaletteItemData = {
-  group: string;
-  subtitle?: string;
-  icon:
-    | "home"
-    | "saved"
-    | "highlights"
-    | "settings"
-    | "chat"
-    | "plus"
-    | "theme"
-    | "article";
-  keywords?: string;
-  action: PaletteAction;
-};
-
-type PaletteItem = SearchableItem<PaletteItemData>;
 
 function PaletteIcon({ kind }: { kind: PaletteItemData["icon"] }) {
   const cls = "size-4 shrink-0 text-foreground";
@@ -62,6 +45,8 @@ function PaletteIcon({ kind }: { kind: PaletteItemData["icon"] }) {
       return <Bookmark className={cls} strokeWidth={1.75} />;
     case "highlights":
       return <Highlighter className={cls} strokeWidth={1.75} />;
+    case "brief":
+      return <BookOpen className={cls} strokeWidth={1.75} />;
     case "settings":
       return <Settings className={cls} strokeWidth={1.75} />;
     case "chat":
@@ -89,6 +74,7 @@ export function SearchPalette({
   const [articles, setArticles] = useState<ArticleSummary[]>([]);
   const [finds, setFinds] = useState<FindSummary[]>([]);
   const loadedRef = useRef(false);
+  const [searchRefs] = useState(createHybridPaletteRefs);
 
   useEffect(() => {
     if (!isOpen || loadedRef.current) {
@@ -108,6 +94,12 @@ export function SearchPalette({
     });
   }, [isOpen]);
 
+  useEffect(() => {
+    if (!isOpen) {
+      cancelHybridPaletteSearch(searchRefs);
+    }
+  }, [isOpen, searchRefs]);
+
   const items = useMemo<PaletteItem[]>(() => {
     const quick: PaletteItem[] = [
       {
@@ -115,7 +107,7 @@ export function SearchPalette({
         label: "Ask Queue",
         auxiliaryData: {
           group: "Quick actions",
-          subtitle: "Search or update what you read via chat",
+          subtitle: "Ask questions across your library or update what you read",
           icon: "chat",
           keywords: "ask chat ai search queue",
           action: { kind: "navigate", href: "/chat" },
@@ -200,6 +192,7 @@ export function SearchPalette({
           group: "Saved articles",
           subtitle: source || undefined,
           icon: "article",
+          articleId: article._id,
           keywords: `${title} ${source} ${article.url}`.toLowerCase(),
           action: { kind: "navigate", href: `/read/${article._id}` },
         },
@@ -217,6 +210,7 @@ export function SearchPalette({
             group: "For you",
             subtitle: find.host,
             icon: "article",
+            ...(find.articleId ? { articleId: find.articleId } : {}),
             keywords: `${title} ${find.host} ${find.url}`.toLowerCase(),
             action: find.articleId
               ? { kind: "navigate", href: `/read/${find.articleId}` }
@@ -236,27 +230,31 @@ export function SearchPalette({
     return map;
   }, [items]);
 
-  const searchSource = useMemo<SearchSource<PaletteItem>>(
-    () => ({
-      bootstrap: () => items.slice(0, 12),
-      search: (query: string) => {
-        const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
-        if (terms.length === 0) {
-          return items.slice(0, 12);
-        }
-        return items.filter((item) => {
-          const haystack = `${item.label} ${item.auxiliaryData?.subtitle ?? ""} ${item.auxiliaryData?.keywords ?? ""}`.toLowerCase();
-          return terms.every((term) => haystack.includes(term));
-        });
-      },
-    }),
-    [items],
+  const searchSource = useMemo(
+    () =>
+      createHybridPaletteSearchSource({
+        items,
+        refs: searchRefs,
+        fetchRemote: (query, signal) => {
+          const params = new URLSearchParams({
+            q: query,
+            mode: "fast",
+            limit: "8",
+          });
+          return readerApi<LibrarySearchResponse>(
+            `/api/library/search?${params.toString()}`,
+            { signal },
+          );
+        },
+      }),
+    [items, searchRefs],
   );
 
   const handleSelect = useCallback(
     (selectedId: string) => {
-      const item = itemMap.get(selectedId);
-      const action = item?.auxiliaryData?.action;
+      const action =
+        itemMap.get(selectedId)?.auxiliaryData?.action ??
+        searchRefs.dynamicActions.get(selectedId);
       if (!action) {
         return;
       }
@@ -270,7 +268,7 @@ export function SearchPalette({
         setTheme(action.theme);
       }
     },
-    [itemMap, router, onRequestSaveUrl, setTheme],
+    [itemMap, searchRefs, router, onRequestSaveUrl, setTheme],
   );
 
   return (
@@ -281,14 +279,14 @@ export function SearchPalette({
       value=""
       onValueChange={handleSelect}
       label="Search Queue"
-      emptySearchText="No matching articles or commands"
+      emptySearchText="No matching articles, passages, or commands"
       className="queue-search-panel"
       renderItem={(item) => (
         <HStack gap={3} vAlign="center" className="min-w-0 w-full py-0.5">
           {item.auxiliaryData ? (
             <PaletteIcon kind={item.auxiliaryData.icon} />
           ) : null}
-          <VStack gap={0} className="min-w-0 flex-1">
+          <VStack gap={0.5} className="min-w-0 flex-1">
             <Text
               maxLines={1}
               hasTruncateTooltip={false}
@@ -300,9 +298,20 @@ export function SearchPalette({
               <Text
                 maxLines={1}
                 hasTruncateTooltip={false}
-                className="text-[12.5px] text-foreground"
+                color="secondary"
+                className="text-xs"
               >
                 {item.auxiliaryData.subtitle}
+              </Text>
+            ) : null}
+            {item.auxiliaryData?.snippet ? (
+              <Text
+                maxLines={1}
+                hasTruncateTooltip={false}
+                color="secondary"
+                className="text-xs"
+              >
+                {item.auxiliaryData.snippet}
               </Text>
             ) : null}
           </VStack>

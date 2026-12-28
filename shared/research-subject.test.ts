@@ -369,3 +369,34 @@ test("choosePreferredSlots rotates away from consecutive deepening runs toward u
   expect(slots[0]).toBe("topic_radar");
   expect(slots[slots.length - 1]).toBe("deepening");
 });
+
+test("selectPlannedBrief preserves a cleaned editorialAngle when provided", () => {
+  const now = Date.parse("2026-11-20T12:00:00Z");
+  const planned = selectPlannedBrief(
+    {
+      candidates: [
+        {
+          subject: "Production error recovery in AI agent frameworks",
+          domain: "ai-agents",
+          editorialAngle:
+            "  Why idempotent replay beats exponential backoff when tool calls mutate external state.  ",
+          intentType: "enduring_curiosity",
+          slot: "deepening",
+          support: [2, 3],
+          recommendedFormat: "deep_dive",
+        },
+      ],
+    },
+    { now, signals },
+  );
+
+  expect(planned).toEqual({
+    subject: "Production error recovery in AI agent frameworks",
+    domain: "ai-agents",
+    editorialAngle:
+      "Why idempotent replay beats exponential backoff when tool calls mutate external state.",
+    slot: "deepening",
+    format: "deep_dive",
+    supportIds: ["laravel", "sdlc"],
+  });
+});
