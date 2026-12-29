@@ -97,8 +97,6 @@ export function useHighlightInteraction({
   }, [popover, findHighlightById, resetKey]);
 
   useEffect(() => {
-    let inspectTimer = 0;
-
     const releaseTouchLockSoon = () => {
       if (!popoverTouchLockRef.current) {
         return;
@@ -179,19 +177,11 @@ export function useHighlightInteraction({
       });
     };
 
-    const scheduleInspect = () => {
-      window.clearTimeout(inspectTimer);
-      inspectTimer = window.setTimeout(inspectSelection, 120);
-    };
-
-    const onMouseUp = () => {
-      window.clearTimeout(inspectTimer);
-      inspectTimer = window.setTimeout(inspectSelection, 20);
-    };
-
+    // A native Range is live. Capture offsets before a toolbar tap or DOM
+    // update can move its endpoints, including the last touch handle drag.
     const onTouchEnd = () => {
       releaseTouchLockSoon();
-      scheduleInspect();
+      inspectSelection();
     };
 
     document.addEventListener("pointerdown", onPointerDownCapture, true);
@@ -200,11 +190,10 @@ export function useHighlightInteraction({
     document.addEventListener("touchstart", onTouchStartCapture, true);
     document.addEventListener("touchend", onTouchEnd, true);
     document.addEventListener("touchcancel", releaseTouchLockSoon, true);
-    document.addEventListener("mouseup", onMouseUp);
-    document.addEventListener("selectionchange", scheduleInspect);
+    document.addEventListener("mouseup", inspectSelection);
+    document.addEventListener("selectionchange", inspectSelection);
 
     return () => {
-      window.clearTimeout(inspectTimer);
       window.clearTimeout(lockReleaseTimerRef.current);
       document.removeEventListener("pointerdown", onPointerDownCapture, true);
       document.removeEventListener("pointerup", releaseTouchLockSoon, true);
@@ -212,8 +201,8 @@ export function useHighlightInteraction({
       document.removeEventListener("touchstart", onTouchStartCapture, true);
       document.removeEventListener("touchend", onTouchEnd, true);
       document.removeEventListener("touchcancel", releaseTouchLockSoon, true);
-      document.removeEventListener("mouseup", onMouseUp);
-      document.removeEventListener("selectionchange", scheduleInspect);
+      document.removeEventListener("mouseup", inspectSelection);
+      document.removeEventListener("selectionchange", inspectSelection);
     };
   }, [resetKey]);
 

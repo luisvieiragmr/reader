@@ -180,18 +180,10 @@ export function extractSelectionAnchor(
     return null;
   }
 
-  const rawSlice = fullText.slice(rawStart, rawEnd);
-  const leadingWhitespace = rawSlice.length - rawSlice.trimStart().length;
-  const trailingWhitespace = rawSlice.length - rawSlice.trimEnd().length;
-  const startOffset = rawStart + leadingWhitespace;
-  const endOffset = rawEnd - trailingWhitespace;
-
-  if (endOffset <= startOffset) {
-    return null;
-  }
-
+  const startOffset = rawStart;
+  const endOffset = rawEnd;
   const quote = fullText.slice(startOffset, endOffset);
-  if (!quote || quote.length > MAX_QUOTE_LENGTH) {
+  if (!quote.trim() || quote.length > MAX_QUOTE_LENGTH) {
     return null;
   }
 
@@ -423,6 +415,40 @@ export function unwrapHighlights(root: Element): void {
     if (typeof (parent as Element).normalize === "function") {
       (parent as Element).normalize();
     }
+  }
+}
+
+// A save can settle while the reader is already selecting another passage.
+// Unwrapping and normalizing marks invalidates live Range endpoints.
+export function refreshArticleHighlights(
+  root: Element,
+  highlights: readonly HighlightRenderInput[],
+) {
+  const selection = root.ownerDocument.getSelection();
+  const range = selection?.rangeCount ? selection.getRangeAt(0) : null;
+  const anchor = range && extractSelectionAnchor(root, range);
+  const backward = range && selection?.anchorNode === range.endContainer &&
+    selection.anchorOffset === range.endOffset;
+
+  applyHighlights(root, highlights);
+  if (!selection || !anchor) return;
+  const current = selection.rangeCount
+    ? extractSelectionAnchor(root, selection.getRangeAt(0))
+    : null;
+  if (current?.startOffset === anchor.startOffset && current.endOffset === anchor.endOffset) {
+    return;
+  }
+
+  const { nodes } = collectTextNodes(root);
+  const first = nodes.find((span) => span.end > anchor.startOffset);
+  const last = nodes.find((span) => span.end >= anchor.endOffset);
+  if (!first || !last) return;
+  const start = anchor.startOffset - first.start;
+  const end = anchor.endOffset - last.start;
+  if (backward) {
+    selection.setBaseAndExtent(last.node, end, first.node, start);
+  } else {
+    selection.setBaseAndExtent(first.node, start, last.node, end);
   }
 }
 

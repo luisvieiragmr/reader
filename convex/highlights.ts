@@ -88,8 +88,8 @@ function validateHighlightSpan(args: {
   endOffset: number;
   color?: HighlightColor;
 }) {
-  const quote = args.quote.trim();
-  if (!quote) {
+  const quote = args.quote;
+  if (!quote.trim()) {
     throw new Error("Highlight text cannot be empty.");
   }
   if (quote.length > MAX_QUOTE_LENGTH) {

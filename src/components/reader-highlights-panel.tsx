@@ -90,7 +90,7 @@ export function ReaderHighlightsPanel({
 
       <VStack as="ul" gap={0} className="w-full">
         {highlights.map((item) => {
-          const isBusy = busyId === item._id;
+          const isBusy = busyId === item._id || item._id.startsWith("pending:");
           const color = item.color ?? "yellow";
           const contextLabel = itemContext?.(item);
 
