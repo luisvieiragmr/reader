@@ -368,10 +368,10 @@
   background: var(--hl-yellow);
   color: inherit;
   border-radius: 3px;
-  padding: 0.04em 0.08em;
-  margin: 0 -0.08em;
-  box-decoration-break: clone;
-  -webkit-box-decoration-break: clone;
+  padding: 0;
+  margin: 0;
+  font: inherit;
+  letter-spacing: inherit;
   -webkit-tap-highlight-color: transparent;
   cursor: pointer;
   transition: background-color 140ms ease, outline-color 140ms ease;

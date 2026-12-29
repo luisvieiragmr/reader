@@ -122,6 +122,14 @@ describe("highlights", () => {
     });
     const articleId = await user.mutation(api.articles.save, sampleArticle);
 
+    const exact = await user.mutation(api.highlights.create, {
+      articleId,
+      quote: " quiet ",
+      startOffset: 3,
+      endOffset: 10,
+    });
+    expect(exact.quote).toBe(" quiet ");
+
     await expect(
       user.mutation(api.highlights.create, {
         articleId,

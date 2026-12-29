@@ -47,10 +47,10 @@ import { HighlightPopover } from "@/components/highlight-popover";
 import { ReaderHighlightsPanel } from "@/components/reader-highlights-panel";
 import { useHighlightInteraction } from "@/components/use-highlight-interaction";
 import {
-  applyHighlights,
-  unwrapHighlights,
+  refreshArticleHighlights,
   type SelectionAnchor,
 } from "@/lib/highlight-anchoring";
+import { mergeHighlights } from "@/lib/optimistic-highlights";
 import { flashHighlightMark } from "@/lib/highlight-interaction";
 import type {
   ArticleDetail,
@@ -408,16 +408,13 @@ function ReaderArticle({
   );
   const briefIntroArtUrl = isBrief ? article.imageUrl : undefined;
 
-  // Apply and cleanly unwrap DOM <mark> highlights around the memoized markdown tree.
+  // The keyed article is discarded on navigation. Refresh in place between saves.
   useLayoutEffect(() => {
     const body = bodyRef.current;
     if (!body) {
       return;
     }
-    applyHighlights(body, highlights);
-    return () => {
-      unwrapHighlights(body);
-    };
+    refreshArticleHighlights(body, highlights);
   }, [article._id, highlights, article.briefVisuals]);
 
   // Jump to initial highlight from URL (?highlight=...) once applied.
@@ -458,6 +455,7 @@ function ReaderArticle({
 
   const findHighlightById = useCallback(
     (id: string) => {
+      if (id.startsWith("pending:")) return null;
       const found = highlights.find((item) => item._id === id);
       return found ? { targetKey: article._id, highlight: found } : null;
     },
@@ -529,12 +527,10 @@ function ReaderArticle({
           layout={activePopover.layout}
           busy={highlightBusy}
           error={highlightError}
-          onCreate={async (input) => {
-            const ok = await onCreateHighlight(input);
-            if (ok) {
-              window.getSelection()?.removeAllRanges();
-              closePopover();
-            }
+          onCreate={(input) => {
+            window.getSelection()?.removeAllRanges();
+            closePopover();
+            void onCreateHighlight(input);
           }}
           onUpdateColor={async (id, color) => {
             await onUpdateHighlightColor(id, color);
@@ -707,8 +703,14 @@ export function ReaderView({
   const [bookmarked, setBookmarked] = useState(true);
   const [panelOpen, setPanelOpen] = useState(false);
   const [panelTab, setPanelTab] = useState("appearance");
-  const [highlights, setHighlights] = useState<ArticleHighlight[]>(() =>
+  const [saved, setHighlights] = useState<ArticleHighlight[]>(() =>
     sortHighlights(initialHighlights),
+  );
+  const [pending, setPending] = useState<ArticleHighlight[]>([]);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const highlights = useMemo(
+    () => sortHighlights(mergeHighlights(saved, pending)),
+    [saved, pending],
   );
   const [highlightBusy, setHighlightBusy] = useState(false);
   const [highlightError, setHighlightError] = useState<string | null>(null);
@@ -737,38 +739,33 @@ export function ReaderView({
       if (!article) {
         return false;
       }
-      setHighlightBusy(true);
-      setHighlightError(null);
+      const now = Date.now();
+      const draft = {
+        ...anchor,
+        articleId: article._id,
+        color,
+        _id: "pending:" + crypto.randomUUID(),
+        _creationTime: now,
+        updatedAt: now,
+      };
+      setPending((items) => [...items, draft]);
       try {
         const result = await createHighlightAction({
+          ...anchor,
           articleId: article._id,
-          quote: anchor.quote,
-          prefix: anchor.prefix || undefined,
-          suffix: anchor.suffix || undefined,
-          startOffset: anchor.startOffset,
-          endOffset: anchor.endOffset,
           color,
         });
         if ("error" in result) {
-          setHighlightError(result.error);
+          setSaveError(result.error || "Could not save highlight.");
           return false;
         }
-        setHighlights((current) => {
-          const without = current.filter(
-            (item) => item._id !== result.highlight._id,
-          );
-          return sortHighlights([...without, result.highlight]);
-        });
+        setHighlights((items) => mergeHighlights(items, [result.highlight]));
         return true;
-      } catch (caught) {
-        setHighlightError(
-          caught instanceof Error
-            ? caught.message
-            : "Could not save highlight.",
-        );
+      } catch {
+        setSaveError("Could not save highlight.");
         return false;
       } finally {
-        setHighlightBusy(false);
+        setPending((items) => items.filter((item) => item._id !== draft._id));
       }
     },
     [article],
@@ -778,7 +775,11 @@ export function ReaderView({
     async (id: string, color: HighlightColor): Promise<boolean> => {
       setHighlightBusy(true);
       setHighlightError(null);
-      const previous = highlights;
+      const previous = saved.find((item) => item._id === id);
+      if (!previous) {
+        setHighlightBusy(false);
+        return false;
+      }
       setHighlights((current) =>
         current.map((item) => (item._id === id ? { ...item, color } : item)),
       );
@@ -788,7 +789,7 @@ export function ReaderView({
           articleId: article?._id,
         });
         if ("error" in result) {
-          setHighlights(previous);
+          setHighlights((items) => mergeHighlights(items, [previous]));
           setHighlightError(result.error);
           return false;
         }
@@ -799,7 +800,7 @@ export function ReaderView({
         );
         return true;
       } catch (caught) {
-        setHighlights(previous);
+        setHighlights((items) => mergeHighlights(items, [previous]));
         setHighlightError(
           caught instanceof Error
             ? caught.message
@@ -810,25 +811,29 @@ export function ReaderView({
         setHighlightBusy(false);
       }
     },
-    [article, highlights],
+    [article, saved],
   );
 
   const handleDeleteHighlight = useCallback(
     async (id: string): Promise<boolean> => {
       setHighlightBusy(true);
       setHighlightError(null);
-      const previous = highlights;
+      const previous = saved.find((item) => item._id === id);
+      if (!previous) {
+        setHighlightBusy(false);
+        return false;
+      }
       setHighlights((current) => current.filter((item) => item._id !== id));
       try {
         const result = await deleteHighlightAction(id, article?._id);
         if ("error" in result) {
-          setHighlights(previous);
+          setHighlights((items) => mergeHighlights(items, [previous]));
           setHighlightError(result.error);
           return false;
         }
         return true;
       } catch (caught) {
-        setHighlights(previous);
+        setHighlights((items) => mergeHighlights(items, [previous]));
         setHighlightError(
           caught instanceof Error
             ? caught.message
@@ -839,7 +844,7 @@ export function ReaderView({
         setHighlightBusy(false);
       }
     },
-    [article, highlights],
+    [article, saved],
   );
 
   const handleJumpToHighlight = useCallback((id: string) => {
@@ -967,6 +972,16 @@ export function ReaderView({
           <h1 className="article-title mb-3">Article not found</h1>
           <p className="article-meta">It may have been removed from your queue.</p>
         </div>
+      )}
+
+      {saveError && (
+        <button
+          type="button"
+          className="fixed bottom-6 left-1/2 z-50 -translate-x-1/2 rounded-lg bg-surface px-4 py-3 text-primary shadow-lg"
+          onClick={() => setSaveError(null)}
+        >
+          <span role="alert">{saveError}</span> · Dismiss
+        </button>
       )}
 
       <ReaderSidePanel
