@@ -185,17 +185,23 @@ export type FindSummary = {
   status: "new" | "saved" | "dismissed";
 };
 
+export type BriefFeedback = "helpful" | "dismissed";
+
 export type BriefProvenance = {
   subject: string;
   domain?: string;
   slot?: BriefSlot;
   format?: BriefFormat;
-  feedback?: "helpful" | "dismissed";
+  feedback?: BriefFeedback;
   supportArticles: Array<{
     _id: string;
     title: string;
     url: string;
+    author?: string;
     source?: string;
+    imageUrl?: string;
+    publishedAt?: number;
+    wordCount?: number;
   }>;
 };
 
@@ -319,6 +325,12 @@ export type RelatedDocument = {
   magazinePieceSlug?: string;
   title: string;
   sourceLabel?: string;
+  url?: string;
+  author?: string;
+  imageUrl?: string;
+  publishedAt?: number;
+  wordCount?: number;
+  briefFormat?: BriefFormat;
   score: number;
 };
 

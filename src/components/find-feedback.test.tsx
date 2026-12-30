@@ -3,10 +3,13 @@ import { parseHTML } from "linkedom";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, test, vi } from "vitest";
-import { setFindVoteAction } from "@/app/actions";
-import { FindFeedback, useFindVote } from "./find-feedback";
+import { setBriefFeedbackAction, setFindVoteAction } from "@/app/actions";
+import { BriefFeedback, FindFeedback, useFindVote } from "./find-feedback";
 
-vi.mock("@/app/actions", () => ({ setFindVoteAction: vi.fn() }));
+vi.mock("@/app/actions", () => ({
+  setBriefFeedbackAction: vi.fn(),
+  setFindVoteAction: vi.fn(),
+}));
 
 test("Find controls let the reader switch, undo and recover from failed votes", async () => {
   const { window } = parseHTML("<html><body><main></main></body></html>");
@@ -139,6 +142,72 @@ test("Shared top and bottom reader controls stay in sync, deduplicate in-flight 
     await act(async () =>
       root.render(<PairedControls findId="find-2" title="Second essay" />),
     );
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+test("BriefFeedback thumbs let the reader mark helpful, switch to dismissed, undo, and recover from errors", async () => {
+  const { window } = parseHTML("<html><body><main></main></body></html>");
+  vi.stubGlobal("window", window);
+  vi.stubGlobal("document", window.document);
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const container = window.document.querySelector("main")!;
+  const root = createRoot(container);
+  const save = vi.mocked(setBriefFeedbackAction);
+  save.mockReset();
+
+  function render(feedback?: "helpful" | "dismissed") {
+    root.render(
+      <BriefFeedback
+        articleId="brief-1"
+        title="SQLite replication"
+        feedback={feedback}
+      />,
+    );
+  }
+
+  try {
+    await act(async () => render());
+    const [up, down] = container.querySelectorAll("button");
+    expect(up.getAttribute("aria-label")).toBe("More like this");
+    expect(down.getAttribute("aria-label")).toBe("Less like this");
+    expect(up.getAttribute("aria-pressed")).toBe("false");
+    expect(down.getAttribute("aria-pressed")).toBe("false");
+
+    save.mockImplementationOnce(async () => {
+      render("helpful");
+      return { ok: true };
+    });
+    await act(async () => up.click());
+    expect(save).toHaveBeenLastCalledWith("brief-1", "helpful");
+    expect(up.getAttribute("aria-pressed")).toBe("true");
+    expect(down.getAttribute("aria-pressed")).toBe("false");
+
+    save.mockImplementationOnce(async () => {
+      render("dismissed");
+      return { ok: true };
+    });
+    await act(async () => down.click());
+    expect(save).toHaveBeenLastCalledWith("brief-1", "dismissed");
+    expect(up.getAttribute("aria-pressed")).toBe("false");
+    expect(down.getAttribute("aria-pressed")).toBe("true");
+
+    save.mockResolvedValueOnce({ error: "Failed" });
+    await act(async () => down.click());
+    expect(save).toHaveBeenLastCalledWith("brief-1", null);
+    expect(down.getAttribute("aria-pressed")).toBe("true");
+    expect(container.querySelector('[role="alert"]')).toBeTruthy();
+
+    save.mockImplementationOnce(async () => {
+      render();
+      return { ok: true };
+    });
+    await act(async () => down.click());
+    expect(save).toHaveBeenLastCalledWith("brief-1", null);
+    expect(down.getAttribute("aria-pressed")).toBe("false");
     expect(container.querySelector('[role="alert"]')).toBeNull();
   } finally {
     await act(async () => root.unmount());

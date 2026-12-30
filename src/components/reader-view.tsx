@@ -16,23 +16,26 @@ import {
   PanelRight,
   Sparkles,
 } from "lucide-react";
-import { Button } from "@astryxdesign/core/Button";
 import { Heading } from "@astryxdesign/core/Heading";
 import { HStack, VStack } from "@astryxdesign/core/Stack";
 import { Text } from "@astryxdesign/core/Text";
 import { Token } from "@astryxdesign/core/Token";
 import { useConvexAuth, useQuery } from "convex/react";
-import Link from "next/link";
 import { api } from "../../convex/_generated/api";
 import type { Id } from "../../convex/_generated/dataModel";
 import {
   createHighlightAction,
   deleteHighlightAction,
   setArticleSavedAction,
-  setBriefFeedbackAction,
   updateHighlightAction,
 } from "@/app/actions";
-import { FindFeedback, useFindVote } from "@/components/find-feedback";
+import { ArticleRow } from "@/components/article-row";
+import {
+  BriefFeedback,
+  FindFeedback,
+  useFindVote,
+} from "@/components/find-feedback";
+import { SavedArticleRow } from "@/components/saved-article-row";
 import { ArticleMarkdown } from "@/components/article-markdown";
 import {
   BriefArticleBody,
@@ -71,7 +74,7 @@ import {
 } from "@/lib/reader-bookmark";
 import {
   filterRelatedDocuments,
-  relatedCollectionLabel,
+  relatedItemToReadingArticle,
   type RelatedArticleItem,
 } from "@/lib/related-articles";
 import { briefFormatLabel, briefSlotLabel } from "../../shared/research-subject";
@@ -523,6 +526,7 @@ function ReaderArticle({
       {provenance ? (
         <BriefProvenanceFooter
           articleId={article._id}
+          title={cleanTitle}
           provenance={provenance}
         />
       ) : null}
@@ -555,7 +559,7 @@ function RelatedArticlesFooter({ items }: { items: RelatedArticleItem[] }) {
       gap={3}
       paddingBlockStart={6}
       aria-labelledby="related-articles-heading"
-      className="mt-10 border-t border-border"
+      className="mt-10 min-w-0 border-t border-border"
     >
       <Heading
         level={2}
@@ -564,54 +568,14 @@ function RelatedArticlesFooter({ items }: { items: RelatedArticleItem[] }) {
       >
         Related in your library
       </Heading>
-      <VStack as="ul" gap={1} className="w-full">
-        {items.map((item) => {
-          const title = cleanDisplayText(item.title);
-          const sourceLabel = item.sourceLabel
-            ? cleanDisplayText(item.sourceLabel)
-            : undefined;
-          const collectionLabel = relatedCollectionLabel(item.collection);
-          const showToken = item.collection !== "saved";
-
-          return (
-            <VStack as="li" key={item.sourceKey} className="w-full">
-              <Link href={item.href} className="queue-row queue-focus">
-                <VStack gap={1} className="min-w-0 flex-1">
-                  <Text
-                    as="span"
-                    weight="medium"
-                    maxLines={2}
-                    hasTruncateTooltip={false}
-                    className="text-sm leading-snug text-foreground"
-                  >
-                    {title}
-                  </Text>
-                  {sourceLabel || showToken ? (
-                    <HStack gap={2} vAlign="center" wrap="wrap">
-                      {showToken ? (
-                        <Token
-                          label={collectionLabel}
-                          size="sm"
-                          color="gray"
-                        />
-                      ) : null}
-                      {sourceLabel ? (
-                        <Text
-                          as="span"
-                          type="supporting"
-                          maxLines={1}
-                          hasTruncateTooltip={false}
-                        >
-                          {sourceLabel}
-                        </Text>
-                      ) : null}
-                    </HStack>
-                  ) : null}
-                </VStack>
-              </Link>
-            </VStack>
-          );
-        })}
+      <VStack as="ul" gap={0.5} className="w-full">
+        {items.map((item) => (
+          <ArticleRow
+            key={item.sourceKey}
+            hideBookmark
+            article={relatedItemToReadingArticle(item)}
+          />
+        ))}
       </VStack>
     </VStack>
   );
@@ -619,50 +583,23 @@ function RelatedArticlesFooter({ items }: { items: RelatedArticleItem[] }) {
 
 function BriefProvenanceFooter({
   articleId,
+  title,
   provenance,
 }: {
   articleId: string;
+  title: string;
   provenance: BriefProvenance;
 }) {
-  const [feedback, setFeedback] = useState<"helpful" | "dismissed" | undefined>(
-    provenance.feedback,
-  );
-  const [pending, setPending] = useState(false);
-  const [error, setError] = useState<string | null>(null);
   const supportArticles = provenance.supportArticles;
-
-  async function onLessLikeThis() {
-    if (pending || feedback === "dismissed") {
-      return;
-    }
-    setPending(true);
-    setError(null);
-    const previous = feedback;
-    setFeedback("dismissed");
-    try {
-      const result = await setBriefFeedbackAction(articleId, "dismissed");
-      if ("error" in result) {
-        setFeedback(previous);
-        setError(result.error);
-      }
-    } catch (caught) {
-      setFeedback(previous);
-      setError(
-        caught instanceof Error
-          ? caught.message
-          : "Could not save brief feedback.",
-      );
-    } finally {
-      setPending(false);
-    }
-  }
-
   const heading =
     supportArticles.length > 0
       ? `Based on ${supportArticles.length} ${supportArticles.length === 1 ? "article" : "articles"} you read`
       : provenance.slot
         ? `${briefSlotLabel(provenance.slot)} brief`
         : "Research brief context";
+  const subjectLabel = provenance.subject
+    ? cleanDisplayText(provenance.subject)
+    : undefined;
 
   return (
     <VStack
@@ -670,10 +607,10 @@ function BriefProvenanceFooter({
       gap={3}
       paddingBlockStart={6}
       aria-labelledby="brief-provenance-heading"
-      className="mt-10 border-t border-border"
+      className="mt-10 min-w-0 border-t border-border"
     >
       <HStack gap={3} hAlign="between" vAlign="start" wrap="wrap">
-        <VStack gap={1}>
+        <VStack gap={1} className="min-w-0 flex-1">
           <HStack gap={2} vAlign="center" wrap="wrap">
             <Heading
               level={2}
@@ -690,58 +627,23 @@ function BriefProvenanceFooter({
               />
             ) : null}
           </HStack>
-          {provenance.subject ? (
+          {subjectLabel ? (
             <Text as="p" type="supporting">
-              Topic: {cleanDisplayText(provenance.subject)}
+              Topic: {subjectLabel}
             </Text>
           ) : null}
         </VStack>
-        {feedback === "dismissed" ? (
-          <Text type="supporting" role="status">
-            We&apos;ll show less like this
-          </Text>
-        ) : (
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            label="Less like this"
-            isLoading={pending}
-            onClick={onLessLikeThis}
-          />
-        )}
+        <BriefFeedback
+          articleId={articleId}
+          title={subjectLabel ?? title}
+          feedback={provenance.feedback}
+        />
       </HStack>
-      {error ? (
-        <Text as="p" className="text-sm text-destructive" role="alert">
-          {error}
-        </Text>
-      ) : null}
       {supportArticles.length > 0 ? (
-        <VStack as="ul" gap={2}>
-          {supportArticles.map((item) => {
-            const sourceLabel = item.source
-              ? cleanDisplayText(item.source)
-              : hostOf(item.url);
-            return (
-              <HStack
-                as="li"
-                key={item._id}
-                gap={2}
-                vAlign="center"
-                wrap="wrap"
-              >
-                <Link
-                  href={`/read/${item._id}`}
-                  className="queue-focus rounded-sm text-sm font-medium text-foreground underline decoration-current/30 underline-offset-4 transition-colors hover:decoration-current/70"
-                >
-                  {cleanDisplayText(item.title)}
-                </Link>
-                {sourceLabel ? (
-                  <Text type="supporting">{sourceLabel}</Text>
-                ) : null}
-              </HStack>
-            );
-          })}
+        <VStack as="ul" gap={0.5} className="w-full">
+          {supportArticles.map((item) => (
+            <SavedArticleRow key={item._id} article={item} />
+          ))}
         </VStack>
       ) : null}
     </VStack>

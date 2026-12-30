@@ -76,6 +76,8 @@ describe("QMD-adapted indexing and hybrid search", () => {
       title: "SQLite Write-Ahead Logging Deep Dive",
       author: "D. Architect",
       source: "sqlite.example.com",
+      imageUrl: "https://sqlite.example.com/wal-cover.png",
+      publishedAt: 1_735_000_000_000,
       bodyHtml: [
         "# Architecture",
         "",
@@ -119,12 +121,22 @@ describe("QMD-adapted indexing and hybrid search", () => {
     expect(processed).toBe(3);
     expect(embedManyMock).toHaveBeenCalledTimes(3);
 
-    // Precomputed related links work reactively without an action call.
+    // Precomputed related links work reactively without an action call and hydrate display metadata.
     const relatedToSecond = await userA.query(
       api.searchIndex.getRelatedArticles,
       { articleId: article2 },
     );
-    expect(relatedToSecond.some((r) => r.articleId === article1)).toBe(true);
+    const matchedFirst = relatedToSecond.find((r) => r.articleId === article1);
+    expect(matchedFirst).toMatchObject({
+      articleId: article1,
+      title: "SQLite Write-Ahead Logging Deep Dive",
+      url: "https://sqlite.example.com/wal",
+      author: "D. Architect",
+      sourceLabel: "sqlite.example.com",
+      imageUrl: "https://sqlite.example.com/wal-cover.png",
+      publishedAt: 1_735_000_000_000,
+      wordCount: 30,
+    });
 
     // Re-saving identical content enqueues a job, but contentHash short-circuits embedding.
     embedManyMock.mockClear();
@@ -133,6 +145,8 @@ describe("QMD-adapted indexing and hybrid search", () => {
       title: "SQLite Write-Ahead Logging Deep Dive",
       author: "D. Architect",
       source: "sqlite.example.com",
+      imageUrl: "https://sqlite.example.com/wal-cover.png",
+      publishedAt: 1_735_000_000_000,
       bodyHtml: [
         "# Architecture",
         "",
@@ -450,5 +464,139 @@ describe("QMD-adapted indexing and hybrid search", () => {
     expect(relatedAfterDelete.some((r) => r.articleId === secondId)).toBe(
       false,
     );
+  });
+
+  test("getRelatedArticles hydrates brief format, brief intro art, and magazine piece metadata", async () => {
+    const t = convexTest(schema, modules);
+    const userA = asUser(t, "user_a");
+    const userIdA = "https://clerk.example.com|user_a";
+
+    const seeded = await t.run(async (ctx) => {
+      const briefArtId = await ctx.storage.store(new Blob(["brief-art"]));
+      const coverArtId = await ctx.storage.store(new Blob(["issue-cover"]));
+
+      const mainArticleId = await ctx.db.insert("articles", {
+        userId: userIdA,
+        url: "https://example.com/main",
+        title: "Main Article",
+        source: "example.com",
+        wordCount: 600,
+        origin: "saved",
+      });
+
+      const briefArticleId = await ctx.db.insert("articles", {
+        userId: userIdA,
+        url: "urn:reader:brief:1",
+        title: "Deep Dive on Systems",
+        source: "Research Brief",
+        introArtStorageId: briefArtId,
+        wordCount: 1500,
+        origin: "brief",
+      });
+
+      await ctx.db.insert("researchRuns", {
+        userId: userIdA,
+        from: 1_735_000_000_000,
+        to: 1_735_050_000_000,
+        status: "done",
+        subject: "Systems",
+        format: "deep_dive",
+        articleId: briefArticleId,
+      });
+
+      const issueId = await ctx.db.insert("magazineIssues", {
+        userId: userIdA,
+        issueNumber: 7,
+        weekKey: "2026-W52",
+        title: "Issue 07",
+        dateLabel: "Dec 25",
+        publishedAt: 1_735_100_000_000,
+        weekStart: 1_734_500_000_000,
+        weekEnd: 1_735_100_000_000,
+        status: "ready",
+        artStyleSlug: "bauhaus",
+        artStyleName: "Bauhaus",
+        artStylePrompt: "bauhaus",
+        coverInk: "light",
+        accentColor: "#111111",
+        coverStorageId: coverArtId,
+      });
+
+      const pieceId = await ctx.db.insert("magazinePieces", {
+        issueId,
+        userId: userIdA,
+        position: 1,
+        slug: "commissioned-essay",
+        kind: "commissioned",
+        title: "Commissioned Essay",
+        byline: "Queue Desk",
+        bodyHtml: "<p>Essay body</p>",
+        wordCount: 1100,
+      });
+
+      await ctx.db.insert("documentEmbeddings", {
+        userId: userIdA,
+        collection: "saved",
+        scopeKey: `${userIdA}:saved`,
+        sourceKey: `article:${mainArticleId}`,
+        articleId: mainArticleId,
+        title: "Main Article",
+        chunkCount: 1,
+        contentHash: "hash-main",
+        embeddingVersion: "v1",
+        embedding: new Array(1024).fill(0.01),
+        indexedAt: 1_735_100_000_000,
+        related: [
+          {
+            sourceKey: `article:${briefArticleId}`,
+            collection: "brief",
+            articleId: briefArticleId,
+            title: "Stale Brief Title",
+            score: 0.91,
+          },
+          {
+            sourceKey: `magazinePiece:${pieceId}`,
+            collection: "magazine",
+            magazinePieceId: pieceId,
+            magazineIssueNumber: 7,
+            magazinePieceSlug: "commissioned-essay",
+            title: "Commissioned Essay",
+            score: 0.84,
+          },
+        ],
+      });
+
+      return { mainArticleId, briefArticleId, pieceId };
+    });
+
+    const related = await userA.query(api.searchIndex.getRelatedArticles, {
+      articleId: seeded.mainArticleId,
+    });
+
+    expect(related).toHaveLength(2);
+    expect(related[0]).toMatchObject({
+      articleId: seeded.briefArticleId,
+      collection: "brief",
+      title: "Deep Dive on Systems",
+      sourceLabel: "Research Brief",
+      url: "urn:reader:brief:1",
+      wordCount: 1500,
+      briefFormat: "deep_dive",
+    });
+    expect(typeof related[0].imageUrl).toBe("string");
+    expect(typeof related[0].publishedAt).toBe("number");
+
+    expect(related[1]).toMatchObject({
+      magazinePieceId: seeded.pieceId,
+      magazineIssueNumber: 7,
+      magazinePieceSlug: "commissioned-essay",
+      collection: "magazine",
+      title: "Commissioned Essay",
+      sourceLabel: "Queue Issue 07",
+      author: "Queue Desk",
+      publishedAt: 1_735_100_000_000,
+      wordCount: 1100,
+    });
+    expect(typeof related[1].imageUrl).toBe("string");
   });
 });

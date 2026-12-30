@@ -562,7 +562,10 @@ test("briefProvenance returns hydrated support articles for owner and refuses ot
   });
   const supportA = await user.mutation(api.articles.save, {
     ...saved(1),
+    author: "Simon Willison",
     source: "simonwillison.net",
+    imageUrl: "https://simonwillison.net/cover.png",
+    publishedAt: T0 - DAY,
   });
   const supportB = await user.mutation(api.articles.save, saved(2));
 
@@ -585,12 +588,17 @@ test("briefProvenance returns hydrated support articles for owner and refuses ot
         _id: supportA,
         title: "Article 1",
         url: "https://example.com/1",
+        author: "Simon Willison",
         source: "simonwillison.net",
+        imageUrl: "https://simonwillison.net/cover.png",
+        publishedAt: T0 - DAY,
+        wordCount: 800,
       },
       {
         _id: supportB,
         title: "Article 2",
         url: "https://example.com/2",
+        wordCount: 800,
       },
     ],
   });
@@ -737,6 +745,15 @@ test("setBriefFeedback hides dismissed brief from recentBriefs, penalizes learne
 
   await user.mutation(api.research.setBriefFeedback, {
     articleId: firstId,
+    feedback: "helpful",
+  });
+  expect(
+    (await user.query(api.research.briefProvenance, { articleId: firstId }))
+      ?.feedback,
+  ).toBe("helpful");
+
+  await user.mutation(api.research.setBriefFeedback, {
+    articleId: firstId,
     feedback: "dismissed",
   });
 
@@ -762,4 +779,34 @@ test("setBriefFeedback hides dismissed brief from recentBriefs, penalizes learne
       .unique(),
   );
   expect(learnedAfter?.score).toBeLessThan(2.0);
+
+  // Repeating dismissed is a no-op and does not double-penalize the domain.
+  await user.mutation(api.research.setBriefFeedback, {
+    articleId: firstId,
+    feedback: "dismissed",
+  });
+  const learnedAfterRepeat = await t.run(async (ctx) =>
+    ctx.db
+      .query("learnedInterests")
+      .withIndex("by_user_and_kind_and_key", (q) =>
+        q.eq("userId", userId).eq("kind", "topic").eq("key", "consumer hardware"),
+      )
+      .unique(),
+  );
+  expect(learnedAfterRepeat?.score).toBe(learnedAfter?.score);
+
+  // Clearing feedback restores visibility on Home and removes feedback from provenance.
+  await user.mutation(api.research.setBriefFeedback, {
+    articleId: firstId,
+    feedback: null,
+  });
+  expect(
+    (await user.query(api.research.briefProvenance, { articleId: firstId }))
+      ?.feedback,
+  ).toBeUndefined();
+  expect(
+    (await user.query(api.articles.recentBriefs, { limit: 3 })).map(
+      (b) => b._id,
+    ),
+  ).toEqual([secondId, firstId]);
 });

@@ -706,7 +706,7 @@ export async function readBriefProvenance(
 export async function setBriefFeedback(
   convex: ConvexHttpClient,
   articleId: string,
-  feedback: "helpful" | "dismissed",
+  feedback: "helpful" | "dismissed" | null,
 ): Promise<void> {
   if (!articleId.trim()) {
     throw new HttpError("Invalid brief.", 400);

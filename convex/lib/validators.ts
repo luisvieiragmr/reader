@@ -184,6 +184,13 @@ export const searchSubQueryValidator = v.object({
   query: v.string(),
 });
 
+export const briefFormatValidator = v.union(
+  v.literal("deep_dive"),
+  v.literal("debate_map"),
+  v.literal("state_of_play"),
+  v.literal("field_note"),
+);
+
 export const relatedDocumentValidator = v.object({
   sourceKey: v.string(),
   collection: searchCollectionValidator,
@@ -194,4 +201,13 @@ export const relatedDocumentValidator = v.object({
   title: v.string(),
   sourceLabel: v.optional(v.string()),
   score: v.number(),
+});
+
+export const relatedArticleValidator = relatedDocumentValidator.extend({
+  url: v.optional(v.string()),
+  author: v.optional(v.string()),
+  imageUrl: v.optional(v.string()),
+  publishedAt: v.optional(v.number()),
+  wordCount: v.optional(v.number()),
+  briefFormat: v.optional(briefFormatValidator),
 });

@@ -93,7 +93,7 @@ export async function dismissFindAction(
 
 export async function setBriefFeedbackAction(
   articleId: string,
-  feedback: "helpful" | "dismissed",
+  feedback: "helpful" | "dismissed" | null,
 ): Promise<{ ok: true } | { error: string }> {
   const viewer = await openViewer();
   if (viewer.status !== "ready") {
@@ -102,6 +102,7 @@ export async function setBriefFeedbackAction(
   try {
     await setBriefFeedback(viewer.convex, articleId, feedback);
     revalidatePath("/");
+    revalidatePath("/saved");
     revalidatePath("/briefs");
     revalidatePath(`/read/${articleId}`);
     return { ok: true };

@@ -4,49 +4,69 @@ import { useOptimistic, useState, useTransition } from "react";
 import { HStack } from "@astryxdesign/core/Stack";
 import { Text } from "@astryxdesign/core/Text";
 import { ThumbsDown, ThumbsUp } from "lucide-react";
-import { setFindVoteAction } from "@/app/actions";
+import { setBriefFeedbackAction, setFindVoteAction } from "@/app/actions";
 import { ChromeIconButton } from "@/components/chrome/primitives";
-import type { FindVote } from "@/lib/reader-api";
+import type {
+  BriefFeedback as BriefFeedbackValue,
+  FindVote,
+} from "@/lib/reader-api";
 
-const choices = [
-  { value: "up", label: "More like this", Icon: ThumbsUp },
-  { value: "down", label: "Less like this", Icon: ThumbsDown },
-] as const;
-
-export type FindVoteController = {
-  selected: FindVote | null;
-  pending: boolean;
-  failedSource: string | null;
-  choose: (value: FindVote, source?: string) => void;
+type ThumbChoice<T extends string> = {
+  value: T;
+  label: string;
+  Icon: typeof ThumbsUp;
 };
 
-export function useFindVote(
-  findId: string | undefined,
-  vote?: FindVote,
-): FindVoteController {
-  const [selected, select] = useOptimistic<FindVote | null>(vote ?? null);
+const findChoices: readonly ThumbChoice<FindVote>[] = [
+  { value: "up", label: "More like this", Icon: ThumbsUp },
+  { value: "down", label: "Less like this", Icon: ThumbsDown },
+];
+
+const briefChoices: readonly ThumbChoice<BriefFeedbackValue>[] = [
+  { value: "helpful", label: "More like this", Icon: ThumbsUp },
+  { value: "dismissed", label: "Less like this", Icon: ThumbsDown },
+];
+
+type ThumbVoteController<T extends string> = {
+  selected: T | null;
+  pending: boolean;
+  failedSource: string | null;
+  choose: (value: T, source?: string) => void;
+};
+
+export type FindVoteController = ThumbVoteController<FindVote>;
+
+function useThumbVote<T extends string>(
+  targetId: string | undefined,
+  initial: T | undefined,
+  persist: (
+    id: string,
+    next: T | null,
+  ) => Promise<{ ok?: boolean; error?: string }>,
+): ThumbVoteController<T> {
+  const [selected, select] = useOptimistic<T | null>(initial ?? null);
   const [pending, startTransition] = useTransition();
   const [failure, setFailure] = useState<{
-    findId: string;
+    targetId: string;
     source: string;
   } | null>(null);
   const failedSource =
-    failure && failure.findId === findId ? failure.source : null;
+    failure && failure.targetId === targetId ? failure.source : null;
 
-  function choose(value: FindVote, source = "default") {
-    if (!findId || pending) return;
-    const targetFindId = findId;
+  function choose(value: T, source = "default") {
+    if (!targetId || pending) return;
+    const activeId = targetId;
     const next = selected === value ? null : value;
     setFailure(null);
     startTransition(async () => {
       select(next);
       try {
-        const result = await setFindVoteAction(targetFindId, next);
-        if ("error" in result) {
-          setFailure({ findId: targetFindId, source });
+        const result = await persist(activeId, next);
+        if (result.error) {
+          setFailure({ targetId: activeId, source });
         }
       } catch {
-        setFailure({ findId: targetFindId, source });
+        setFailure({ targetId: activeId, source });
       }
     });
   }
@@ -54,27 +74,23 @@ export function useFindVote(
   return { selected, pending, failedSource, choose };
 }
 
-export function FindFeedback({
-  findId,
-  title,
-  vote,
-  controller,
-  source = "default",
+function ThumbFeedbackGroup<T extends string>({
+  ariaLabel,
+  choices,
+  state,
+  source,
 }: {
-  findId: string;
-  title: string;
-  vote?: FindVote;
-  controller?: FindVoteController;
-  source?: string;
+  ariaLabel: string;
+  choices: readonly ThumbChoice<T>[];
+  state: ThumbVoteController<T>;
+  source: string;
 }) {
-  const local = useFindVote(controller ? undefined : findId, vote);
-  const state = controller ?? local;
   const failed = state.failedSource === source;
 
   return (
     <HStack
       role="group"
-      aria-label={`Recommendations like ${title}`}
+      aria-label={ariaLabel}
       gap={0}
       vAlign="center"
       className="relative shrink-0"
@@ -105,5 +121,61 @@ export function FindFeedback({
         </Text>
       ) : null}
     </HStack>
+  );
+}
+
+export function useFindVote(
+  findId: string | undefined,
+  vote?: FindVote,
+): FindVoteController {
+  return useThumbVote(findId, vote, setFindVoteAction);
+}
+
+export function FindFeedback({
+  findId,
+  title,
+  vote,
+  controller,
+  source = "default",
+}: {
+  findId: string;
+  title: string;
+  vote?: FindVote;
+  controller?: FindVoteController;
+  source?: string;
+}) {
+  const local = useFindVote(controller ? undefined : findId, vote);
+  const state = controller ?? local;
+
+  return (
+    <ThumbFeedbackGroup
+      ariaLabel={`Recommendations like ${title}`}
+      choices={findChoices}
+      state={state}
+      source={source}
+    />
+  );
+}
+
+export function BriefFeedback({
+  articleId,
+  title,
+  feedback,
+  source = "default",
+}: {
+  articleId: string;
+  title: string;
+  feedback?: BriefFeedbackValue;
+  source?: string;
+}) {
+  const state = useThumbVote(articleId, feedback, setBriefFeedbackAction);
+
+  return (
+    <ThumbFeedbackGroup
+      ariaLabel={`Briefs like ${title}`}
+      choices={briefChoices}
+      state={state}
+      source={source}
+    />
   );
 }

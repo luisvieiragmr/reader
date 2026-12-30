@@ -216,12 +216,14 @@ test("runForUser passes recentRuns, topics, learned/muted topics, and supportArt
         title: "SQLite WAL checkpoints under load",
         url: "https://blog.example.com/sqlite-wal",
         source: "Example Engineering",
+        wordCount: 900,
       },
       {
         _id: articleB,
         title: "Streaming SQLite backups with Litestream",
         url: "https://db.example.org/litestream-v2",
         source: "DB Weekly",
+        wordCount: 800,
       },
     ]),
   });

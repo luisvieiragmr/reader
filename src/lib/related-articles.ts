@@ -1,4 +1,7 @@
+import type { ReadingArticle } from "@/components/article-row";
 import type { RelatedDocument, SearchCollection } from "@/lib/reader-api";
+import { briefFormatLabel } from "../../shared/research-subject";
+import { hostOf } from "../../shared/text-clean";
 
 export type RelatedArticleItem = RelatedDocument & {
   href: string;
@@ -28,6 +31,67 @@ export function relatedCollectionLabel(collection: SearchCollection): string {
     case "highlight":
       return "Highlight";
   }
+}
+
+export function relatedItemToReadingArticle(
+  item: RelatedArticleItem,
+): ReadingArticle {
+  const host = hostOf(item.url) || undefined;
+
+  if (item.collection === "brief") {
+    const baseSource = item.sourceLabel || "Brief";
+    const source = item.briefFormat
+      ? `${baseSource} · ${briefFormatLabel(item.briefFormat)}`
+      : baseSource;
+    return {
+      title: item.title,
+      href: item.href,
+      url: item.url,
+      saved: true,
+      source,
+      host,
+      imageUrl: item.imageUrl,
+      publishedAt: item.publishedAt,
+      wordCount: item.wordCount,
+    };
+  }
+
+  if (item.collection === "magazine") {
+    const source =
+      item.sourceLabel ||
+      host ||
+      item.author ||
+      relatedCollectionLabel("magazine");
+    return {
+      title: item.title,
+      href: item.href,
+      url: item.url,
+      saved: true,
+      source,
+      host,
+      imageUrl: item.imageUrl,
+      publishedAt: item.publishedAt,
+      wordCount: item.wordCount,
+    };
+  }
+
+  const source =
+    host ||
+    item.sourceLabel ||
+    item.author ||
+    relatedCollectionLabel(item.collection);
+
+  return {
+    title: item.title,
+    href: item.href,
+    url: item.url,
+    saved: true,
+    source,
+    host,
+    imageUrl: item.imageUrl,
+    publishedAt: item.publishedAt,
+    wordCount: item.wordCount,
+  };
 }
 
 export function filterRelatedDocuments(

@@ -1,5 +1,5 @@
 import { paginationOptsValidator } from "convex/server";
-import { v } from "convex/values";
+import { v, type Infer } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
 import type { MutationCtx } from "./_generated/server";
 import {
@@ -13,6 +13,7 @@ import { requireUserId } from "./lib/auth";
 import { readArticleBody } from "./lib/articleBodies";
 import { isDevBackgroundCronsEnabled } from "./lib/devControls";
 import {
+  relatedArticleValidator,
   relatedDocumentValidator,
   searchCollectionValidator,
   searchTargetKindValidator,
@@ -1066,11 +1067,13 @@ export const hydrateRelatedDocs = internalQuery({
   },
 });
 
+type RelatedArticleResult = Infer<typeof relatedArticleValidator>;
+
 /** Fast reactive lookup of precomputed related documents for an article. */
 export const getRelatedArticles = query({
   args: { articleId: v.id("articles") },
-  returns: v.array(relatedDocumentValidator),
-  handler: async (ctx, args) => {
+  returns: v.array(relatedArticleValidator),
+  handler: async (ctx, args): Promise<RelatedArticleResult[]> => {
     const userId = await requireUserId(ctx);
     const doc = await ctx.db
       .query("documentEmbeddings")
@@ -1082,17 +1085,86 @@ export const getRelatedArticles = query({
       return [];
     }
     const verified = await Promise.all(
-      doc.related.map(async (item) => {
+      doc.related.map(async (item): Promise<RelatedArticleResult | null> => {
         if (item.articleId) {
           const target = await ctx.db.get("articles", item.articleId);
-          return target && target.userId === userId ? item : null;
+          if (!target || target.userId !== userId) {
+            return null;
+          }
+          const isBrief =
+            target.origin === "brief" || item.collection === "brief";
+          const [signedImageUrl, briefRun] = await Promise.all([
+            target.introArtStorageId
+              ? ctx.storage.getUrl(target.introArtStorageId)
+              : Promise.resolve(null),
+            isBrief
+              ? ctx.db
+                  .query("researchRuns")
+                  .withIndex("by_user_and_articleId", (q) =>
+                    q.eq("userId", userId).eq("articleId", target._id),
+                  )
+                  .order("desc")
+                  .take(1)
+                  .then((rows) => rows[0] ?? null)
+              : Promise.resolve(null),
+          ]);
+          const imageUrl = signedImageUrl ?? target.imageUrl;
+          const sourceLabel = target.source || item.sourceLabel;
+          const publishedAt = isBrief
+            ? (target.publishedAt ?? target._creationTime)
+            : target.publishedAt;
+          return {
+            sourceKey: item.sourceKey,
+            collection: item.collection,
+            articleId: item.articleId,
+            title: target.title,
+            ...(sourceLabel ? { sourceLabel } : {}),
+            url: target.url,
+            ...(target.author ? { author: target.author } : {}),
+            ...(imageUrl ? { imageUrl } : {}),
+            ...(publishedAt !== undefined ? { publishedAt } : {}),
+            wordCount: target.wordCount,
+            ...(briefRun?.format ? { briefFormat: briefRun.format } : {}),
+            score: item.score,
+          };
         }
         if (item.magazinePieceId) {
           const target = await ctx.db.get(
             "magazinePieces",
             item.magazinePieceId,
           );
-          return target && target.userId === userId ? item : null;
+          if (!target || target.userId !== userId) {
+            return null;
+          }
+          const issue = await ctx.db.get("magazineIssues", target.issueId);
+          if (!issue || issue.userId !== userId) {
+            return null;
+          }
+          const imageUrl =
+            (target.artStorageId
+              ? await ctx.storage.getUrl(target.artStorageId)
+              : null) ??
+            (issue.coverStorageId
+              ? await ctx.storage.getUrl(issue.coverStorageId)
+              : null);
+          const issueLabel = `Queue Issue ${String(issue.issueNumber).padStart(2, "0")}`;
+          const sourceLabel =
+            target.sourceLabel || item.sourceLabel || issueLabel;
+          return {
+            sourceKey: item.sourceKey,
+            collection: item.collection,
+            magazinePieceId: item.magazinePieceId,
+            magazineIssueNumber: issue.issueNumber,
+            magazinePieceSlug: target.slug,
+            title: target.title,
+            sourceLabel,
+            ...(target.sourceUrl ? { url: target.sourceUrl } : {}),
+            ...(target.byline ? { author: target.byline } : {}),
+            ...(imageUrl ? { imageUrl } : {}),
+            publishedAt: issue.publishedAt,
+            wordCount: target.wordCount,
+            score: item.score,
+          };
         }
         return null;
       }),

@@ -97,7 +97,11 @@ const supportArticleSummary = v.object({
   _id: v.id("articles"),
   title: v.string(),
   url: v.string(),
+  author: v.optional(v.string()),
   source: v.optional(v.string()),
+  imageUrl: v.optional(v.string()),
+  publishedAt: v.optional(v.number()),
+  wordCount: v.optional(v.number()),
 });
 
 const briefProvenanceResult = v.object({
@@ -346,11 +350,21 @@ export const briefProvenance = query({
       if (!support || support.userId !== userId) {
         continue;
       }
+      const signedImageUrl = support.introArtStorageId
+        ? await ctx.storage.getUrl(support.introArtStorageId)
+        : null;
+      const imageUrl = signedImageUrl ?? support.imageUrl;
       supportArticles.push({
         _id: support._id,
         title: support.title,
         url: support.url,
+        ...(support.author ? { author: support.author } : {}),
         ...(support.source ? { source: support.source } : {}),
+        ...(imageUrl ? { imageUrl } : {}),
+        ...(support.publishedAt !== undefined
+          ? { publishedAt: support.publishedAt }
+          : {}),
+        wordCount: support.wordCount,
       });
     }
     return {
@@ -367,7 +381,7 @@ export const briefProvenance = query({
 export const setBriefFeedback = mutation({
   args: {
     articleId: v.id("articles"),
-    feedback: briefFeedbackValidator,
+    feedback: v.union(briefFeedbackValidator, v.null()),
   },
   returns: v.null(),
   handler: async (ctx, args) => {
@@ -386,10 +400,14 @@ export const setBriefFeedback = mutation({
     if (!run) {
       throw new ConvexError("Brief run not found.");
     }
+    const previous = run.feedback ?? null;
+    if (previous === args.feedback) {
+      return null;
+    }
     const now = Date.now();
     await ctx.db.patch("researchRuns", run._id, {
-      feedback: args.feedback,
-      feedbackAt: now,
+      feedback: args.feedback ?? undefined,
+      feedbackAt: args.feedback ? now : undefined,
     });
     if (args.feedback === "dismissed" && run.domain) {
       await penalizeLearnedDomain(ctx, userId, run.domain, now);
