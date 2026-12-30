@@ -32,7 +32,7 @@ import {
   setBriefFeedbackAction,
   updateHighlightAction,
 } from "@/app/actions";
-import { FindFeedback } from "@/components/find-feedback";
+import { FindFeedback, useFindVote } from "@/components/find-feedback";
 import { ArticleMarkdown } from "@/components/article-markdown";
 import {
   BriefArticleBody,
@@ -355,6 +355,8 @@ function ReaderArticle({
   const bodyRef = useRef<HTMLElement>(null);
   const jumpedInitialRef = useRef<string | null>(null);
   useReadingObserver(article._id, bodyRef, onProgress);
+  const cleanTitle = cleanDisplayText(article.title);
+  const findVote = useFindVote(article.find?.id, article.find?.vote);
   const showOriginal = !article.url.startsWith("urn:reader:");
   const originalLabel = hostOf(article.url) ?? article.url;
   const isBrief = isBriefArticle(article, provenance);
@@ -432,27 +434,45 @@ function ReaderArticle({
 
   return (
     <div className="article-measure w-full px-5 pb-28 pt-5 sm:px-6 md:pb-32 md:pt-7">
-      <h1 className="article-title">{cleanDisplayText(article.title)}</h1>
-      {showOriginal ? (
-        <p className="article-meta mt-3">
-          <a
-            href={article.url}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="queue-focus inline-flex items-center gap-1 rounded-sm transition-colors hover:text-primary"
-          >
-            <span>{originalLabel}</span>
-            <ArrowUpRight className="size-3.5 shrink-0" aria-hidden="true" />
-            <span className="sr-only"> (opens in a new tab)</span>
-          </a>
-        </p>
+      <h1 className="article-title">{cleanTitle}</h1>
+      {showOriginal || article.find ? (
+        <HStack
+          gap={3}
+          hAlign={showOriginal ? "between" : "end"}
+          vAlign="center"
+          className="mt-3"
+        >
+          {showOriginal ? (
+            <p className="article-meta min-w-0 flex-1">
+              <a
+                href={article.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="queue-focus inline-flex max-w-full items-center gap-1 rounded-sm transition-colors hover:text-primary"
+              >
+                <span className="truncate">{originalLabel}</span>
+                <ArrowUpRight className="size-3.5 shrink-0" aria-hidden="true" />
+                <span className="sr-only"> (opens in a new tab)</span>
+              </a>
+            </p>
+          ) : null}
+          {article.find ? (
+            <FindFeedback
+              findId={article.find.id}
+              title={cleanTitle}
+              vote={article.find.vote}
+              controller={findVote}
+              source="top"
+            />
+          ) : null}
+        </HStack>
       ) : null}
 
       {briefIntroArtUrl ? (
         <BriefIntroIllustration
           imageUrl={briefIntroArtUrl}
           alt={article.introArtAlt}
-          title={cleanDisplayText(article.title)}
+          title={cleanTitle}
           accent={article.briefAccent}
         />
       ) : null}
@@ -510,7 +530,13 @@ function ReaderArticle({
       {article.find ? (
         <HStack gap={2} vAlign="center" hAlign="center" className="mt-6">
           <Text color="secondary">More like this?</Text>
-          <FindFeedback findId={article.find.id} title={article.title} vote={article.find.vote} />
+          <FindFeedback
+            findId={article.find.id}
+            title={cleanTitle}
+            vote={article.find.vote}
+            controller={findVote}
+            source="bottom"
+          />
         </HStack>
       ) : null}
       <RelatedArticlesFooter items={related} />

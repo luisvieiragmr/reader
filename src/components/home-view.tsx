@@ -10,7 +10,6 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { collectArticlesNow } from "@/app/actions";
 import { ArticleRow, type ReadingArticle } from "@/components/article-row";
-import { FindFeedback } from "@/components/find-feedback";
 import { PageFrame } from "@/components/chrome/primitives";
 import { imageSlot, resizedImage } from "@/lib/resized-image";
 import {
@@ -29,7 +28,6 @@ type Find = FindSummary;
 type FeedItem = {
   key: string;
   findId?: string;
-  vote?: Find["vote"];
   rank: number;
   article: ReadingArticle;
 };
@@ -174,7 +172,6 @@ function buildMixedFeed({
     items.push({
       key: `find:${find._id}`,
       findId: find._id,
-      vote: find.vote,
       rank: 96 - index * 7 + scoreBoost + (find.imageUrl ? 4 : 0),
       article: {
         title: find.title,
@@ -231,29 +228,27 @@ function HighlightCard({
   const title = cleanDisplayText(find.title);
 
   return (
-    <VStack data-tone={tone % 4} className="queue-highlight-card">
-      <Link
-        href={find.articleId ? `/read/${find.articleId}` : find.url}
-        className="queue-focus absolute inset-0 rounded-lg focus-visible:-outline-offset-2"
-      >
-        {hasImage ? (
-          // Article images can come from any of the user's source sites.
-          // eslint-disable-next-line @next/next/no-img-element
-          <img
-            src={resizedImage(imageUrl, imageSlot.highlight)}
-            alt=""
-            loading={eager ? "eager" : "lazy"}
-            decoding="async"
-            onError={() => setFailedImage(imageUrl)}
-            className="queue-card-art absolute inset-0 h-full w-full object-cover"
-          />
-        ) : null}
-        <VStack className="queue-highlight-scrim" vAlign="end">
-          <h3 className="queue-highlight-title">{title}</h3>
-        </VStack>
-      </Link>
-      <FindFeedback findId={find._id} title={title} vote={find.vote} overlay />
-    </VStack>
+    <Link
+      href={find.articleId ? `/read/${find.articleId}` : find.url}
+      data-tone={tone % 4}
+      className="queue-focus queue-highlight-card"
+    >
+      {hasImage ? (
+        // Article images can come from any of the user's source sites.
+        // eslint-disable-next-line @next/next/no-img-element
+        <img
+          src={resizedImage(imageUrl, imageSlot.highlight)}
+          alt=""
+          loading={eager ? "eager" : "lazy"}
+          decoding="async"
+          onError={() => setFailedImage(imageUrl)}
+          className="queue-card-art absolute inset-0 h-full w-full object-cover"
+        />
+      ) : null}
+      <VStack className="queue-highlight-scrim" vAlign="end">
+        <h3 className="queue-highlight-title">{title}</h3>
+      </VStack>
+    </Link>
   );
 }
 
@@ -405,7 +400,6 @@ export function HomeView({
               <ArticleRow
                 key={item.key}
                 findId={item.findId}
-                vote={item.vote}
                 hideBookmark
                 article={item.article}
               />

@@ -5,8 +5,6 @@ import { HStack, VStack } from "@astryxdesign/core/Stack";
 import { Text } from "@astryxdesign/core/Text";
 import { Bookmark } from "lucide-react";
 import Link from "next/link";
-import { FindFeedback } from "@/components/find-feedback";
-import type { FindVote } from "@/lib/reader-api";
 import { saveArticleUrl, saveFindAction } from "@/app/actions";
 import {
   imageSlot,
@@ -113,13 +111,11 @@ export function ArticleRow({
   article,
   pending = false,
   findId,
-  vote,
   hideBookmark = false,
 }: {
   article: ReadingArticle;
   pending?: boolean;
   findId?: string;
-  vote?: FindVote;
   hideBookmark?: boolean;
 }) {
   const title = cleanDisplayText(article.title);
@@ -204,9 +200,6 @@ export function ArticleRow({
           {rowContent}
         </Link>
       )}
-      {findId && !pending ? (
-        <FindFeedback findId={findId} title={title} vote={vote} />
-      ) : null}
       {showBookmark ? (
         <button
           type="button"

@@ -4,7 +4,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, test, vi } from "vitest";
 import { setFindVoteAction } from "@/app/actions";
-import { FindFeedback } from "./find-feedback";
+import { FindFeedback, useFindVote } from "./find-feedback";
 
 vi.mock("@/app/actions", () => ({ setFindVoteAction: vi.fn() }));
 
@@ -16,6 +16,7 @@ test("Find controls let the reader switch, undo and recover from failed votes", 
   const container = window.document.querySelector("main")!;
   const root = createRoot(container);
   const save = vi.mocked(setFindVoteAction);
+  save.mockReset();
   function render(vote?: "up" | "down") {
     root.render(<FindFeedback findId="abc" title="Film criticism" vote={vote} />);
   }
@@ -49,7 +50,7 @@ test("Find controls let the reader switch, undo and recover from failed votes", 
   }
 });
 
-test("Find controls ignore duplicate clicks while pending, roll back on throw, and clear errors when findId changes", async () => {
+test("Shared top and bottom reader controls stay in sync, deduplicate in-flight clicks, scope errors, and clear on findId change", async () => {
   const { window } = parseHTML("<html><body><main></main></body></html>");
   vi.stubGlobal("window", window);
   vi.stubGlobal("document", window.document);
@@ -58,6 +59,40 @@ test("Find controls ignore duplicate clicks while pending, roll back on throw, a
   const root = createRoot(container);
   const save = vi.mocked(setFindVoteAction);
   save.mockReset();
+
+  function PairedControls({
+    findId,
+    title,
+    vote,
+  }: {
+    findId: string;
+    title: string;
+    vote?: "up" | "down";
+  }) {
+    const controller = useFindVote(findId, vote);
+    return (
+      <>
+        <section data-placement="top">
+          <FindFeedback
+            findId={findId}
+            title={title}
+            vote={vote}
+            controller={controller}
+            source="top"
+          />
+        </section>
+        <section data-placement="bottom">
+          <FindFeedback
+            findId={findId}
+            title={title}
+            vote={vote}
+            controller={controller}
+            source="bottom"
+          />
+        </section>
+      </>
+    );
+  }
 
   let rejectVote!: (reason?: unknown) => void;
   save.mockImplementationOnce(
@@ -69,35 +104,40 @@ test("Find controls ignore duplicate clicks while pending, roll back on throw, a
 
   try {
     await act(async () =>
-      root.render(<FindFeedback findId="find-1" title="First essay" overlay />),
+      root.render(<PairedControls findId="find-1" title="First essay" />),
     );
-    const [up, down] = container.querySelectorAll("button");
+    const topSection = container.querySelector('[data-placement="top"]')!;
+    const bottomSection = container.querySelector('[data-placement="bottom"]')!;
+    const [topUp] = topSection.querySelectorAll("button");
+    const [bottomUp, bottomDown] = bottomSection.querySelectorAll("button");
 
     await act(async () => {
-      up.click();
+      topUp.click();
     });
     expect(save).toHaveBeenCalledTimes(1);
-    expect(up.getAttribute("aria-disabled")).toBe("true");
-    expect(up.getAttribute("aria-pressed")).toBe("true");
+    expect(topUp.getAttribute("aria-disabled")).toBe("true");
+    expect(topUp.getAttribute("aria-pressed")).toBe("true");
+    expect(bottomUp.getAttribute("aria-disabled")).toBe("true");
+    expect(bottomUp.getAttribute("aria-pressed")).toBe("true");
 
-    // Second click while in-flight is ignored.
+    // Second click on the bottom control while top vote is in-flight is ignored.
     await act(async () => {
-      down.click();
+      bottomDown.click();
     });
     expect(save).toHaveBeenCalledTimes(1);
 
-    // Network throw rolls back selection and shows wrappable overlay alert.
+    // Network throw rolls back both controls and shows the error only on the clicked control.
     await act(async () => {
       rejectVote(new Error("Network error"));
     });
-    expect(up.getAttribute("aria-pressed")).toBe("false");
-    const alert = container.querySelector('[role="alert"]');
-    expect(alert).toBeTruthy();
-    expect(alert?.className).not.toContain("whitespace-nowrap");
+    expect(topUp.getAttribute("aria-pressed")).toBe("false");
+    expect(bottomUp.getAttribute("aria-pressed")).toBe("false");
+    expect(topSection.querySelector('[role="alert"]')).toBeTruthy();
+    expect(bottomSection.querySelector('[role="alert"]')).toBeNull();
 
     // Switching to another findId clears the stale error banner.
     await act(async () =>
-      root.render(<FindFeedback findId="find-2" title="Second essay" overlay />),
+      root.render(<PairedControls findId="find-2" title="Second essay" />),
     );
     expect(container.querySelector('[role="alert"]')).toBeNull();
   } finally {
