@@ -10,6 +10,8 @@ import {
 } from "./_generated/server";
 import { internal } from "./_generated/api";
 import { requireUserId } from "./lib/auth";
+import { readArticleBody } from "./lib/articleBodies";
+import { isDevBackgroundCronsEnabled } from "./lib/devControls";
 import {
   relatedDocumentValidator,
   searchCollectionValidator,
@@ -30,6 +32,7 @@ const CLAIM_USER_LIMIT = 6;
 const USER_JOB_BATCH_LIMIT = 8;
 const MAX_JOB_ATTEMPTS = 3;
 const STALE_PROCESSING_MS = 5 * 60 * 1000;
+const INDEX_TRIGGER_DELAY_MS = 5_000;
 const CHUNK_DELETE_BATCH = 64;
 const STATUS_SCAN_LIMIT = 400;
 const BACKFILL_ARTICLE_SCAN = 120;
@@ -53,7 +56,10 @@ export function collectionForArticleOrigin(
   return "saved";
 }
 
-/** Upsert a durable pending indexing job for a document without firing inline timers. */
+/**
+ * Upsert a durable pending indexing job and trigger the user's queue worker once
+ * if the user has no active/pending worker already queued.
+ */
 export async function enqueueIndexingJob(
   ctx: MutationCtx,
   input: {
@@ -63,6 +69,7 @@ export async function enqueueIndexingJob(
     magazinePieceId?: Id<"magazinePieces">;
     highlightId?: Id<"highlights">;
     now?: number;
+    scheduleWorker?: boolean;
   },
 ): Promise<void> {
   const targetId =
@@ -76,12 +83,32 @@ export async function enqueueIndexingJob(
   }
   const now = input.now ?? Date.now();
   const sourceKey = sourceKeyFor(input.targetKind, targetId);
-  const existing = await ctx.db
-    .query("indexingJobs")
-    .withIndex("by_user_and_sourceKey", (q) =>
-      q.eq("userId", input.userId).eq("sourceKey", sourceKey),
-    )
-    .unique();
+
+  const shouldCheckSchedule = input.scheduleWorker !== false;
+  const [existing, activeProcessing, existingPending] = await Promise.all([
+    ctx.db
+      .query("indexingJobs")
+      .withIndex("by_user_and_sourceKey", (q) =>
+        q.eq("userId", input.userId).eq("sourceKey", sourceKey),
+      )
+      .unique(),
+    shouldCheckSchedule
+      ? ctx.db
+          .query("indexingJobs")
+          .withIndex("by_user_and_status", (q) =>
+            q.eq("userId", input.userId).eq("status", "processing"),
+          )
+          .take(1)
+      : Promise.resolve([]),
+    shouldCheckSchedule
+      ? ctx.db
+          .query("indexingJobs")
+          .withIndex("by_user_and_status", (q) =>
+            q.eq("userId", input.userId).eq("status", "pending"),
+          )
+          .take(1)
+      : Promise.resolve([]),
+  ]);
 
   if (existing) {
     await ctx.db.patch("indexingJobs", existing._id, {
@@ -91,23 +118,36 @@ export async function enqueueIndexingJob(
       queuedAt: now,
       updatedAt: now,
     });
-    return;
+  } else {
+    await ctx.db.insert("indexingJobs", {
+      userId: input.userId,
+      sourceKey,
+      targetKind: input.targetKind,
+      ...(input.articleId ? { articleId: input.articleId } : {}),
+      ...(input.magazinePieceId
+        ? { magazinePieceId: input.magazinePieceId }
+        : {}),
+      ...(input.highlightId ? { highlightId: input.highlightId } : {}),
+      status: "pending",
+      attempts: 0,
+      queuedAt: now,
+      updatedAt: now,
+    });
   }
 
-  await ctx.db.insert("indexingJobs", {
-    userId: input.userId,
-    sourceKey,
-    targetKind: input.targetKind,
-    ...(input.articleId ? { articleId: input.articleId } : {}),
-    ...(input.magazinePieceId
-      ? { magazinePieceId: input.magazinePieceId }
-      : {}),
-    ...(input.highlightId ? { highlightId: input.highlightId } : {}),
-    status: "pending",
-    attempts: 0,
-    queuedAt: now,
-    updatedAt: now,
-  });
+  if (shouldCheckSchedule) {
+    const hasActiveWorker =
+      activeProcessing.length > 0 &&
+      now - activeProcessing[0]!.updatedAt < STALE_PROCESSING_MS;
+    const alreadyHadPending = existingPending.length > 0;
+    if (!hasActiveWorker && !alreadyHadPending) {
+      await ctx.scheduler.runAfter(
+        INDEX_TRIGGER_DELAY_MS,
+        internal.searchIndex.startUserQueueIfIdle,
+        { userId: input.userId },
+      );
+    }
+  }
 }
 
 /** Immediately remove a deleted source's job, chunks, and doc embedding. */
@@ -179,11 +219,14 @@ export const cleanupSourceChunks = internalMutation({
   },
 });
 
-/** Runs via cron to drain pending indexing jobs and recover stale processing locks. */
+/** Runs via cron as a recovery sweep for stale locks and missed jobs. */
 export const claimDue = internalMutation({
   args: {},
   returns: v.number(),
   handler: async (ctx) => {
+    if (!(await isDevBackgroundCronsEnabled(ctx))) {
+      return 0;
+    }
     const now = Date.now();
 
     // Recover jobs stuck in "processing" after an action crash or timeout,
@@ -385,6 +428,7 @@ export const loadTargetForIndexing = internalQuery({
       if (!collection) {
         return { action: "delete" as const, sourceKey: args.sourceKey };
       }
+      const body = await readArticleBody(ctx, article);
       return {
         action: "index" as const,
         sourceKey: args.sourceKey,
@@ -394,7 +438,7 @@ export const loadTargetForIndexing = internalQuery({
         ...(article.author ? { author: article.author } : {}),
         ...(article.source ? { sourceLabel: article.source } : {}),
         url: article.url,
-        body: article.bodyHtml,
+        body,
         publishedAt: article.publishedAt ?? article._creationTime,
         isHighlight: false,
         ...(existingContentHash ? { existingContentHash } : {}),
@@ -1034,7 +1078,28 @@ export const getRelatedArticles = query({
         q.eq("userId", userId).eq("articleId", args.articleId),
       )
       .unique();
-    return doc?.related ?? [];
+    if (!doc?.related?.length) {
+      return [];
+    }
+    const verified = await Promise.all(
+      doc.related.map(async (item) => {
+        if (item.articleId) {
+          const target = await ctx.db.get("articles", item.articleId);
+          return target && target.userId === userId ? item : null;
+        }
+        if (item.magazinePieceId) {
+          const target = await ctx.db.get(
+            "magazinePieces",
+            item.magazinePieceId,
+          );
+          return target && target.userId === userId ? item : null;
+        }
+        return null;
+      }),
+    );
+    return verified.filter(
+      (item): item is NonNullable<typeof item> => item !== null,
+    );
   },
 });
 
@@ -1196,7 +1261,7 @@ export const getArticleSlice = query({
         return null;
       }
 
-      const [engagement, rawHighlights] = await Promise.all([
+      const [engagement, rawHighlights, bodyHtml] = await Promise.all([
         ctx.db
           .query("engagement")
           .withIndex("by_user_and_article", (q) =>
@@ -1212,9 +1277,10 @@ export const getArticleSlice = query({
               )
               .order("asc")
               .take(50),
+        readArticleBody(ctx, article),
       ]);
 
-      const normalized = normalizeBodyForChunking(article.bodyHtml);
+      const normalized = normalizeBodyForChunking(bodyHtml);
       const allLines = normalized ? normalized.split("\n") : [];
       const totalLines = allLines.length;
       const startIdx = Math.min(totalLines, fromLine - 1);
@@ -1381,6 +1447,7 @@ async function enqueueUnindexedForUser(
       targetKind: "article",
       articleId: article._id,
       now,
+      scheduleWorker: false,
     });
     enqueued += 1;
   }
@@ -1406,6 +1473,7 @@ async function enqueueUnindexedForUser(
       targetKind: "magazinePiece",
       magazinePieceId: piece._id,
       now,
+      scheduleWorker: false,
     });
     enqueued += 1;
   }
@@ -1428,6 +1496,7 @@ async function enqueueUnindexedForUser(
       targetKind: "highlight",
       highlightId: highlight._id,
       now,
+      scheduleWorker: false,
     });
     enqueued += 1;
   }
@@ -1590,6 +1659,7 @@ export const enqueueBackfillBatch = internalMutation({
           targetKind: "article",
           articleId: article._id,
           now,
+          scheduleWorker: false,
         });
         enqueued += 1;
       }
@@ -1638,6 +1708,7 @@ export const enqueueBackfillBatch = internalMutation({
           targetKind: "magazinePiece",
           magazinePieceId: piece._id,
           now,
+          scheduleWorker: false,
         });
         enqueued += 1;
       }
@@ -1682,6 +1753,7 @@ export const enqueueBackfillBatch = internalMutation({
         targetKind: "highlight",
         highlightId: highlight._id,
         now,
+        scheduleWorker: false,
       });
       enqueued += 1;
     }

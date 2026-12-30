@@ -5,6 +5,7 @@ import { v } from "convex/values";
 import type { Id } from "./_generated/dataModel";
 import { internal } from "./_generated/api";
 import { env, internalAction } from "./_generated/server";
+import { storeCompressedArtwork } from "./lib/compressArtwork";
 import {
   buildArticlePlatePrompt,
   buildCoverPrompt,
@@ -495,10 +496,7 @@ export const illustrateIssue = internalAction({
         printQuality: true,
       });
 
-      const coverBlob = new Blob([new Uint8Array(coverArt.bytes)], {
-        type: coverArt.mimeType,
-      });
-      const coverStorageId = await ctx.storage.store(coverBlob);
+      const coverStorageId = await storeCompressedArtwork(ctx, coverArt);
       await ctx.runMutation(internal.magazine.saveCoverStorage, {
         issueId: args.issueId,
         storageId: coverStorageId,
@@ -542,10 +540,7 @@ export const illustrateIssue = internalAction({
             referenceImage: coverReference,
             printQuality: true,
           });
-          const plateBlob = new Blob([new Uint8Array(plate.bytes)], {
-            type: plate.mimeType,
-          });
-          const storageId = await ctx.storage.store(plateBlob);
+          const storageId = await storeCompressedArtwork(ctx, plate);
           await ctx.runMutation(internal.magazine.savePieceArtStorage, {
             pieceId: piece._id,
             storageId,
@@ -697,11 +692,7 @@ export const preparePrintEdition = internalAction({
               preferredModel,
               printQuality: true,
             });
-            const coverStorageId = await ctx.storage.store(
-              new Blob([new Uint8Array(coverArt.bytes)], {
-                type: coverArt.mimeType,
-              }),
-            );
+            const coverStorageId = await storeCompressedArtwork(ctx, coverArt);
             await ctx.runMutation(internal.magazine.saveCoverStorage, {
               issueId: args.issueId,
               storageId: coverStorageId,
@@ -744,11 +735,7 @@ export const preparePrintEdition = internalAction({
                 referenceImage: coverReference,
                 printQuality: true,
               });
-              const storageId = await ctx.storage.store(
-                new Blob([new Uint8Array(plate.bytes)], {
-                  type: plate.mimeType,
-                }),
-              );
+              const storageId = await storeCompressedArtwork(ctx, plate);
               await ctx.runMutation(internal.magazine.savePieceArtStorage, {
                 pieceId: piece._id,
                 storageId,

@@ -3,10 +3,14 @@ export const MAX_SIGNALS = 20;
 
 const FINISH_PROGRESS = 80;
 const PARTIAL_PROGRESS = 10;
-const FINISH_DWELL_MS = 20_000;
-const DWELL_CAP_MS = 20 * 60 * 1000;
 const SAVE_WEIGHT = 3;
-const PARTIAL_WEIGHT = 0.5;
+const PARTIAL_BASE_WEIGHT = 0.3;
+const PARTIAL_PROGRESS_WEIGHT = 0.4;
+const PARTIAL_REOPEN_STEP = 0.1;
+const MAX_PARTIAL_REOPENS = 2;
+const FINISH_PROGRESS_WEIGHT = 0.5;
+const FINISH_REOPEN_STEP = 0.3;
+const MAX_FINISH_REOPENS = 4;
 const MAX_DAY_KEYS = 7;
 const SPREAD_BONUS_PER_EXTRA_DAY = 0.35;
 const MAX_EXTRA_DAYS_BONUS = 3;
@@ -15,7 +19,7 @@ export type SignalRow = {
   articleId: string;
   saved: boolean;
   opens: number;
-  dwellMs: number;
+  dwellMs?: number;
   maxProgress: number;
   updatedAt: number;
   firstSeenAt?: number;
@@ -104,7 +108,9 @@ function mergeByArticle(rows: SignalRow[]): SignalRow[] {
     }
     current.saved = current.saved || row.saved;
     current.opens += row.opens;
-    current.dwellMs += row.dwellMs;
+    if (current.dwellMs !== undefined || row.dwellMs !== undefined) {
+      current.dwellMs = (current.dwellMs ?? 0) + (row.dwellMs ?? 0);
+    }
     current.maxProgress = Math.max(current.maxProgress, row.maxProgress);
     current.updatedAt = Math.max(current.updatedAt, row.updatedAt);
     current.firstSeenAt = Math.min(
@@ -121,13 +127,27 @@ function mergeByArticle(rows: SignalRow[]): SignalRow[] {
 function readWeight(
   row: SignalRow,
 ): { weight: number; finished: boolean } | null {
-  if (row.maxProgress < PARTIAL_PROGRESS) {
+  const progress = Math.min(Math.max(row.maxProgress, 0), 100);
+  if (progress < PARTIAL_PROGRESS) {
     return null;
   }
-  if (row.maxProgress < FINISH_PROGRESS || row.dwellMs < FINISH_DWELL_MS) {
-    return { weight: PARTIAL_WEIGHT, finished: false };
+  const extraOpens = Math.max(row.opens - 1, 0);
+  if (progress < FINISH_PROGRESS) {
+    const depth =
+      (progress - PARTIAL_PROGRESS) / (FINISH_PROGRESS - PARTIAL_PROGRESS);
+    const reopens =
+      Math.min(extraOpens, MAX_PARTIAL_REOPENS) * PARTIAL_REOPEN_STEP;
+    return {
+      weight: PARTIAL_BASE_WEIGHT + depth * PARTIAL_PROGRESS_WEIGHT + reopens,
+      finished: false,
+    };
   }
-  const dwell = Math.min(row.dwellMs, DWELL_CAP_MS) / DWELL_CAP_MS;
-  const reopens = Math.min(Math.max(row.opens - 1, 0), 4) * 0.25;
-  return { weight: 1 + dwell + reopens, finished: true };
+  const completion =
+    (progress - FINISH_PROGRESS) / (100 - FINISH_PROGRESS);
+  const reopens =
+    Math.min(extraOpens, MAX_FINISH_REOPENS) * FINISH_REOPEN_STEP;
+  return {
+    weight: 1 + completion * FINISH_PROGRESS_WEIGHT + reopens,
+    finished: true,
+  };
 }

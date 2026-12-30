@@ -115,3 +115,34 @@ export async function recordSignal(ctx: MutationCtx, input: SignalInput) {
     });
   }
 }
+
+/** Clear the saved flag for an article in the open window if the user unsaves it. */
+export async function clearSavedSignal(
+  ctx: MutationCtx,
+  userId: string,
+  articleId: Id<"articles">,
+  now: number,
+) {
+  const activity = await ctx.db
+    .query("activity")
+    .withIndex("by_user", (q) => q.eq("userId", userId))
+    .unique();
+  if (!activity) {
+    return;
+  }
+  const existing = await ctx.db
+    .query("signals")
+    .withIndex("by_user_and_windowStart_and_article", (q) =>
+      q
+        .eq("userId", userId)
+        .eq("windowStart", activity.windowStart)
+        .eq("articleId", articleId),
+    )
+    .unique();
+  if (existing && existing.saved) {
+    await ctx.db.patch("signals", existing._id, {
+      saved: false,
+      updatedAt: now,
+    });
+  }
+}

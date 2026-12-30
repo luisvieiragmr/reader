@@ -20,6 +20,7 @@ import {
   muteLearnedInterestAction,
   pinLearnedInterestAction,
   savePreferencesAction,
+  setDevBackgroundCronEnabledAction,
   setDevMagazineCronEnabledAction,
   setXSyncEnabledAction,
   syncXBookmarksAction,
@@ -28,6 +29,7 @@ import {
 import { PageFrame } from "@/components/chrome/primitives";
 import { useAppearance, type QueueThemeMode } from "@/lib/appearance";
 import type {
+  DevCronControl,
   DevMagazineCronControl,
   LearnedInterest,
   LearnedInterestsSnapshot,
@@ -1210,44 +1212,88 @@ function XBookmarksSection({
 }
 
 function DeveloperSection({
-  initialControl,
+  initialMagazineControl,
+  initialBackgroundControl,
 }: {
-  initialControl: DevMagazineCronControl;
+  initialMagazineControl: DevMagazineCronControl | null;
+  initialBackgroundControl: DevCronControl | null;
 }) {
   const router = useRouter();
-  const [override, setOverride] = useState<{
+  const [magazineOverride, setMagazineOverride] = useState<{
     base: DevMagazineCronControl;
     value: DevMagazineCronControl;
   } | null>(null);
-  const control =
-    override && override.base === initialControl
-      ? override.value
-      : initialControl;
-  const [toggling, setToggling] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const magazineControl =
+    initialMagazineControl &&
+    magazineOverride &&
+    magazineOverride.base === initialMagazineControl
+      ? magazineOverride.value
+      : initialMagazineControl;
+  const [togglingMagazine, setTogglingMagazine] = useState(false);
+  const [magazineError, setMagazineError] = useState<string | null>(null);
+
+  const [backgroundOverride, setBackgroundOverride] = useState<{
+    base: DevCronControl;
+    value: DevCronControl;
+  } | null>(null);
+  const backgroundControl =
+    initialBackgroundControl &&
+    backgroundOverride &&
+    backgroundOverride.base === initialBackgroundControl
+      ? backgroundOverride.value
+      : initialBackgroundControl;
+  const [togglingBackground, setTogglingBackground] = useState(false);
+  const [backgroundError, setBackgroundError] = useState<string | null>(null);
 
   async function onToggleMagazineCron(checked: boolean) {
-    setError(null);
-    setToggling(true);
+    if (!initialMagazineControl || !magazineControl) return;
+    setMagazineError(null);
+    setTogglingMagazine(true);
     try {
       const result = await setDevMagazineCronEnabledAction(checked);
       if ("error" in result) {
-        setError(result.error);
+        setMagazineError(result.error);
         return;
       }
-      setOverride({
-        base: initialControl,
-        value: { ...control, enabled: result.enabled },
+      setMagazineOverride({
+        base: initialMagazineControl,
+        value: { ...magazineControl, enabled: result.enabled },
       });
       router.refresh();
     } catch (caught) {
-      setError(
+      setMagazineError(
         caught instanceof Error
           ? caught.message
           : "Could not update weekly magazine cron.",
       );
     } finally {
-      setToggling(false);
+      setTogglingMagazine(false);
+    }
+  }
+
+  async function onToggleBackgroundCrons(checked: boolean) {
+    if (!initialBackgroundControl || !backgroundControl) return;
+    setBackgroundError(null);
+    setTogglingBackground(true);
+    try {
+      const result = await setDevBackgroundCronEnabledAction(checked);
+      if ("error" in result) {
+        setBackgroundError(result.error);
+        return;
+      }
+      setBackgroundOverride({
+        base: initialBackgroundControl,
+        value: { ...backgroundControl, enabled: result.enabled },
+      });
+      router.refresh();
+    } catch (caught) {
+      setBackgroundError(
+        caught instanceof Error
+          ? caught.message
+          : "Could not update background crons.",
+      );
+    } finally {
+      setTogglingBackground(false);
     }
   }
 
@@ -1269,31 +1315,71 @@ function DeveloperSection({
         </Text>
       </VStack>
       <VStack gap={0} className="rounded-xl border border-border">
-        <VStack padding={4}>
-          <Switch
-            label="Weekly Friday magazine"
-            description={
-              !control.available
-                ? "Unavailable — run npx convex env set ALLOW_DEV_CONTROLS true on your dev Convex deployment to enable this toggle"
-                : control.enabled
-                  ? "On — the Friday cron generates weekly issues for all users in this dev deployment"
-                  : "Off — automatic Friday cron is paused for this dev deployment (manual Assemble and Re-illustrate still work)"
-            }
-            value={control.enabled}
-            isLoading={toggling}
-            isDisabled={!control.available || toggling}
-            disabledMessage={
-              !control.available
-                ? "Set ALLOW_DEV_CONTROLS=true on your dev Convex deployment to enable."
-                : undefined
-            }
-            status={error ? { type: "error", message: error } : undefined}
-            labelPosition="start"
-            labelSpacing="spread"
-            width="100%"
-            onChange={onToggleMagazineCron}
-          />
-        </VStack>
+        {backgroundControl ? (
+          <VStack
+            padding={4}
+            className={magazineControl ? "border-b border-border" : undefined}
+          >
+            <Switch
+              label="Background crons"
+              description={
+                !backgroundControl.available
+                  ? "Unavailable — run npx convex env set ALLOW_DEV_CONTROLS true on your dev Convex deployment to pause dev crons by default"
+                  : backgroundControl.enabled
+                    ? "On — discovery, research briefs, interest learning, X sync, search indexing sweeps, and cleanup crons run in this dev deployment"
+                    : "Off — background crons are paused in this dev deployment to conserve Convex quota (manual triggers and enqueue-triggered indexing still work)"
+              }
+              value={backgroundControl.enabled}
+              isLoading={togglingBackground}
+              isDisabled={!backgroundControl.available || togglingBackground}
+              disabledMessage={
+                !backgroundControl.available
+                  ? "Set ALLOW_DEV_CONTROLS=true on your dev Convex deployment to enable."
+                  : undefined
+              }
+              status={
+                backgroundError
+                  ? { type: "error", message: backgroundError }
+                  : undefined
+              }
+              labelPosition="start"
+              labelSpacing="spread"
+              width="100%"
+              onChange={onToggleBackgroundCrons}
+            />
+          </VStack>
+        ) : null}
+        {magazineControl ? (
+          <VStack padding={4}>
+            <Switch
+              label="Weekly Friday magazine"
+              description={
+                !magazineControl.available
+                  ? "Unavailable — run npx convex env set ALLOW_DEV_CONTROLS true on your dev Convex deployment to enable this toggle"
+                  : magazineControl.enabled
+                    ? "On — the Friday cron generates weekly issues for all users in this dev deployment"
+                    : "Off — automatic Friday cron is paused for this dev deployment (manual Assemble and Re-illustrate still work)"
+              }
+              value={magazineControl.enabled}
+              isLoading={togglingMagazine}
+              isDisabled={!magazineControl.available || togglingMagazine}
+              disabledMessage={
+                !magazineControl.available
+                  ? "Set ALLOW_DEV_CONTROLS=true on your dev Convex deployment to enable."
+                  : undefined
+              }
+              status={
+                magazineError
+                  ? { type: "error", message: magazineError }
+                  : undefined
+              }
+              labelPosition="start"
+              labelSpacing="spread"
+              width="100%"
+              onChange={onToggleMagazineCron}
+            />
+          </VStack>
+        ) : null}
       </VStack>
     </VStack>
   );
@@ -1308,6 +1394,7 @@ export function SettingsView({
   xConnection = null,
   xNotice = null,
   devMagazineCron = null,
+  devBackgroundCron = null,
 }: {
   settings: Preferences | null;
   learned?: LearnedInterestsSnapshot | null;
@@ -1317,6 +1404,7 @@ export function SettingsView({
   xConnection?: XConnectionStatus | null;
   xNotice?: XBookmarksNotice | null;
   devMagazineCron?: DevMagazineCronControl | null;
+  devBackgroundCron?: DevCronControl | null;
 }) {
   return (
     <PageFrame label="Digest settings">
@@ -1342,8 +1430,11 @@ export function SettingsView({
           {loadError ?? "Could not load settings."}
         </Text>
       )}
-      {devMagazineCron ? (
-        <DeveloperSection initialControl={devMagazineCron} />
+      {devMagazineCron || devBackgroundCron ? (
+        <DeveloperSection
+          initialMagazineControl={devMagazineCron}
+          initialBackgroundControl={devBackgroundCron}
+        />
       ) : null}
       {safariEnabled && (
         <VStack paddingBlockStart={6}>

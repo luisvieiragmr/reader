@@ -1,5 +1,7 @@
 import { v } from "convex/values";
 
+export const findVote = v.union(v.literal("up"), v.literal("down"));
+
 export const briefAccentValidator = v.union(
   v.literal("slate"),
   v.literal("terracotta"),
@@ -123,6 +125,7 @@ export const briefExplainerResolvedValidator = v.union(
 );
 
 export const articleDoc = v.object({
+  find: v.optional(v.object({ id: v.id("finds"), vote: v.optional(findVote) })),
   _id: v.id("articles"),
   _creationTime: v.number(),
   userId: v.optional(v.string()),

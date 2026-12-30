@@ -225,7 +225,11 @@ test("applyAdjacentDiscovery stores suggested topics and feed-verified sources, 
     userId,
     now: T0,
     suggestedTopics: [
-      { label: "WebGPU & browser graphics", rationale: "Bridges Web dev & Gaming" },
+      {
+        label: "WebGPU & browser graphics",
+        rationale: "Bridges Web dev & Gaming",
+        searchQuery: "WebGPU shader pipeline and browser graphics deep dive",
+      },
       { label: "Web dev", rationale: "Should skip existing manual topic" },
     ],
     suggestedSources: [
@@ -248,7 +252,11 @@ test("applyAdjacentDiscovery stores suggested topics and feed-verified sources, 
 
   const config = await user.query(api.settings.discoveryConfig, {});
   expect(config.adjacentTopics).toEqual([
-    { label: "WebGPU & browser graphics", rationale: "Bridges Web dev & Gaming" },
+    {
+      label: "WebGPU & browser graphics",
+      rationale: "Bridges Web dev & Gaming",
+      searchQuery: "WebGPU shader pipeline and browser graphics deep dive",
+    },
   ]);
 
   // Pinning a suggested source adds it with its verified feedUrl!
@@ -428,5 +436,143 @@ test("applyOperations supports full write access for learned, adjacent, pinned, 
   });
   expect(promoted.learned.topics.map((x) => x.label)).toContain(
     "Formal verification",
+  );
+});
+
+test("loadForExtraction attaches representative chunks from searchChunks and loadForAdjacentExpansion returns cluster-diverse seeds with embeddings", async () => {
+  const { t, user } = setup();
+  const vecSqlite = Array.from({ length: 16 }, (_, i) => (i === 0 ? 1 : 0));
+  const vecSqliteNear = Array.from({ length: 16 }, (_, i) =>
+    i === 0 ? 0.98 : i === 1 ? 0.2 : 0,
+  );
+  const vecWebGpu = Array.from({ length: 16 }, (_, i) => (i === 4 ? 1 : 0));
+  const vecFluff = Array.from({ length: 16 }, (_, i) => (i === 9 ? 1 : 0));
+
+  await user.mutation(api.settings.save, {
+    topics: ["SQLite"],
+    enabled: true,
+    urls: ["https://lobste.rs/"],
+  });
+
+  const a1 = await user.mutation(api.articles.save, {
+    url: "https://db.dev/wal-deep-dive",
+    title: "A Metaphorical Title",
+    excerpt: "Vague intro hook",
+    bodyHtml: "<p>Full body</p>",
+    wordCount: 900,
+  });
+  const a2 = await user.mutation(api.articles.save, {
+    url: "https://db.dev/wal-second",
+    title: "Another SQLite Post",
+    bodyHtml: "<p>SQLite 2</p>",
+    wordCount: 800,
+  });
+  const a3 = await user.mutation(api.articles.save, {
+    url: "https://gpu.dev/radiance",
+    title: "WebGPU Radiance Cascades",
+    bodyHtml: "<p>Shaders</p>",
+    wordCount: 850,
+  });
+
+  await t.run(async (ctx) => {
+    // Index doc embeddings & chunks for a1, a2, a3.
+    await ctx.db.insert("documentEmbeddings", {
+      userId,
+      sourceKey: `article:${a1}`,
+      collection: "saved",
+      scopeKey: `${userId}:saved`,
+      articleId: a1,
+      title: "A Metaphorical Title",
+      chunkCount: 2,
+      contentHash: "h1",
+      embeddingVersion: "v1",
+      embedding: vecSqlite,
+      indexedAt: T0,
+    });
+    await ctx.db.insert("searchChunks", {
+      userId,
+      sourceKey: `article:${a1}`,
+      collection: "saved",
+      scopeKey: `${userId}:saved`,
+      articleId: a1,
+      seq: 0,
+      startOffset: 0,
+      endOffset: 50,
+      title: "A Metaphorical Title",
+      heading: "Intro",
+      text: "Unrelated anecdotal opening.",
+      searchText: "Unrelated anecdotal opening.",
+      anchorText: "Unrelated anecdotal opening.",
+      contentHash: "h1",
+      embeddingVersion: "v1",
+      embedding: vecFluff,
+      indexedAt: T0,
+    });
+    await ctx.db.insert("searchChunks", {
+      userId,
+      sourceKey: `article:${a1}`,
+      collection: "saved",
+      scopeKey: `${userId}:saved`,
+      articleId: a1,
+      seq: 1,
+      startOffset: 51,
+      endOffset: 150,
+      title: "A Metaphorical Title",
+      heading: "WAL Internals",
+      text: "SQLite write-ahead log checkpoints guarantee atomic recovery.",
+      searchText: "SQLite write-ahead log checkpoints guarantee atomic recovery.",
+      anchorText: "SQLite write-ahead log checkpoints",
+      contentHash: "h1",
+      embeddingVersion: "v1",
+      embedding: vecSqlite,
+      indexedAt: T0,
+    });
+
+    await ctx.db.insert("documentEmbeddings", {
+      userId,
+      sourceKey: `article:${a2}`,
+      collection: "saved",
+      scopeKey: `${userId}:saved`,
+      articleId: a2,
+      title: "Another SQLite Post",
+      chunkCount: 1,
+      contentHash: "h2",
+      embeddingVersion: "v1",
+      embedding: vecSqliteNear,
+      indexedAt: T0 + 1000,
+    });
+    await ctx.db.insert("documentEmbeddings", {
+      userId,
+      sourceKey: `article:${a3}`,
+      collection: "saved",
+      scopeKey: `${userId}:saved`,
+      articleId: a3,
+      title: "WebGPU Radiance Cascades",
+      chunkCount: 1,
+      contentHash: "h3",
+      embeddingVersion: "v1",
+      embedding: vecWebGpu,
+      indexedAt: T0 + 2000,
+    });
+  });
+
+  const extraction = await t.query(internal.learning.loadForExtraction, {
+    userId,
+    now: T0,
+  });
+  const firstCandidate = extraction.candidates.find((c) => c.articleId === a1);
+  expect(firstCandidate?.passages?.[0]).toBe(
+    "[WAL Internals] SQLite write-ahead log checkpoints guarantee atomic recovery.",
+  );
+
+  const expansion = await t.query(internal.learning.loadForAdjacentExpansion, {
+    userId,
+  });
+  expect(expansion.enabled).toBe(true);
+  // First two diverse seeds should span distinct clusters (SQLite + WebGPU) before repeating SQLite.
+  const firstTwoUrls = expansion.seedArticles.slice(0, 2).map((s) => s.url);
+  expect(firstTwoUrls).toContain("https://gpu.dev/radiance");
+  expect(expansion.seedArticles.every((s) => (s.embedding?.length ?? 0) === 16)).toBe(
+    true,
   );
 });

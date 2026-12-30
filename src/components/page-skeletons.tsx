@@ -11,7 +11,7 @@ const FEED_ROW_WIDTHS = [
   { title: "w-3/5", meta: "w-36" },
 ] as const;
 
-function ArticleRowSkeletonList({ count = 6 }: { count?: number }) {
+export function ArticleRowSkeletonList({ count = 6 }: { count?: number }) {
   return (
     <VStack as="ul" gap={0.5} className="w-full" aria-hidden="true">
       {FEED_ROW_WIDTHS.slice(0, count).map((row, index) => (

@@ -5,6 +5,8 @@ import { HStack, VStack } from "@astryxdesign/core/Stack";
 import { Text } from "@astryxdesign/core/Text";
 import { Bookmark } from "lucide-react";
 import Link from "next/link";
+import { FindFeedback } from "@/components/find-feedback";
+import type { FindVote } from "@/lib/reader-api";
 import { saveArticleUrl, saveFindAction } from "@/app/actions";
 import {
   imageSlot,
@@ -111,16 +113,21 @@ export function ArticleRow({
   article,
   pending = false,
   findId,
+  vote,
   hideBookmark = false,
 }: {
   article: ReadingArticle;
   pending?: boolean;
   findId?: string;
+  vote?: FindVote;
   hideBookmark?: boolean;
 }) {
   const title = cleanDisplayText(article.title);
-  const source = cleanDisplayText(article.host || article.source);
-  const fallbackLetter = (source || title || "Q").charAt(0).toUpperCase();
+  const source = cleanDisplayText(article.source || article.host || "");
+  const hostLabel = article.host ? cleanDisplayText(article.host) : "";
+  const fallbackLetter = (hostLabel || source || title || "Q")
+    .charAt(0)
+    .toUpperCase();
   const readTime = formatReadTime(article.wordCount)?.replace(/ read$/, "");
   const shortDate = formatShortDateUtc(article.publishedAt);
   const metadata = [source, readTime || shortDate].filter(Boolean).join(" · ");
@@ -197,6 +204,9 @@ export function ArticleRow({
           {rowContent}
         </Link>
       )}
+      {findId && !pending ? (
+        <FindFeedback findId={findId} title={title} vote={vote} />
+      ) : null}
       {showBookmark ? (
         <button
           type="button"

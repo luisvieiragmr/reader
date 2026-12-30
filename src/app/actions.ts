@@ -4,6 +4,7 @@ import { revalidatePath } from "next/cache";
 import { readerErrorMessage } from "@/lib/convex-request";
 import type {
   ArticleHighlight,
+  FindVote,
   HighlightColor,
   Preferences,
 } from "@/lib/reader-api";
@@ -22,7 +23,10 @@ import {
   readPreferences,
   saveFind,
   saveSubmittedArticle,
+  setArticleSaved,
   setBriefFeedback,
+  setFindVote,
+  setDevBackgroundCronEnabled,
   setDevMagazineCronEnabled,
   setXSyncEnabled,
   syncXBookmarks,
@@ -55,6 +59,19 @@ export async function savePreferencesAction(input: {
     return { preferences };
   } catch (error) {
     return { error: readerErrorMessage(error, "Could not save settings.") };
+  }
+}
+
+export async function setFindVoteAction(findId: string, vote: FindVote | null) {
+  const viewer = await openViewer();
+  if (viewer.status !== "ready") return { error: "Not authenticated" };
+  try {
+    const articleId = await setFindVote(viewer.convex, findId, vote);
+    revalidatePath("/");
+    if (articleId) revalidatePath(`/read/${articleId}`);
+    return { ok: true };
+  } catch (error) {
+    return { error: readerErrorMessage(error, "Could not save your vote.") };
   }
 }
 
@@ -186,6 +203,32 @@ export async function saveArticleUrl(
   }
 }
 
+export async function setArticleSavedAction(
+  articleId: string,
+  saved: boolean,
+): Promise<{ saved: boolean } | { error: string }> {
+  const viewer = await openViewer();
+  if (viewer.status !== "ready") {
+    return { error: "Not authenticated" };
+  }
+  try {
+    const result = await setArticleSaved(viewer.convex, articleId, saved);
+    revalidatePath("/");
+    revalidatePath("/saved");
+    revalidatePath(`/read/${articleId}`);
+    return { saved: result.saved };
+  } catch (error) {
+    return {
+      error: readerErrorMessage(
+        error,
+        saved
+          ? "Could not save that article."
+          : "Could not remove that bookmark.",
+      ),
+    };
+  }
+}
+
 export async function collectArticlesNow(): Promise<
   { added: number } | { error: string }
 > {
@@ -241,6 +284,30 @@ export async function setDevMagazineCronEnabledAction(
       error: readerErrorMessage(
         error,
         "Could not update dev magazine cron setting.",
+      ),
+    };
+  }
+}
+
+export async function setDevBackgroundCronEnabledAction(
+  enabled: boolean,
+): Promise<{ enabled: boolean } | { error: string }> {
+  if (process.env.NODE_ENV !== "development") {
+    return { error: "Developer controls are only available in development." };
+  }
+  const viewer = await openViewer();
+  if (viewer.status !== "ready") {
+    return { error: "Not authenticated" };
+  }
+  try {
+    const result = await setDevBackgroundCronEnabled(viewer.convex, enabled);
+    revalidatePath("/settings");
+    return result;
+  } catch (error) {
+    return {
+      error: readerErrorMessage(
+        error,
+        "Could not update dev background crons setting.",
       ),
     };
   }

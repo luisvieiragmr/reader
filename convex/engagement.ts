@@ -4,22 +4,23 @@ import { recordSignal } from "./activity";
 import { enqueueLearningCandidate } from "./learning";
 import { requireUserId } from "./lib/auth";
 import { touchUserActivity } from "./settings";
+import { normalizeSourceUrl } from "../shared/settings";
 
 const FINISH_PROGRESS = 80;
-const FINISH_DWELL_MS = 20_000;
 
 export const record = mutation({
   args: {
     articleId: v.id("articles"),
     opened: v.boolean(),
-    dwellMs: v.number(),
+    dwellMs: v.optional(v.number()),
     maxProgress: v.number(),
   },
   returns: v.null(),
   handler: async (ctx, args) => {
     const userId = await requireUserId(ctx);
-    const dwellMs = Math.round(args.dwellMs);
-    if (!Number.isFinite(args.dwellMs) || dwellMs < 0) {
+    const rawDwell = args.dwellMs ?? 0;
+    const dwellMs = Math.round(rawDwell);
+    if (!Number.isFinite(rawDwell) || dwellMs < 0) {
       throw new Error("Invalid dwell");
     }
     if (
@@ -43,21 +44,23 @@ export const record = mutation({
       .unique();
 
     const now = Date.now();
+    const isBrief = article.origin === "brief";
+    const normalizedUrl = isBrief ? null : normalizeSourceUrl(article.url);
+    const host = normalizedUrl?.ok ? normalizedUrl.source.host : undefined;
     // Reading a brief must not feed the subject of the next one.
-    const signal =
-      article.origin === "brief"
-        ? null
-        : {
-            userId,
-            articleId: args.articleId,
-            saved: false,
-            opens: args.opened ? 1 : 0,
-            dwellMs,
-            maxProgress: args.maxProgress,
-            now,
-          };
+    const signal = isBrief
+      ? null
+      : {
+          userId,
+          articleId: args.articleId,
+          saved: false,
+          opens: args.opened ? 1 : 0,
+          dwellMs,
+          maxProgress: args.maxProgress,
+          now,
+        };
     if (!existing) {
-      if (!args.opened && dwellMs === 0 && args.maxProgress === 0) {
+      if (!args.opened && args.maxProgress === 0) {
         return null;
       }
       await ctx.db.insert("engagement", {
@@ -69,11 +72,13 @@ export const record = mutation({
         dwellMs,
         maxProgress: args.maxProgress,
         updatedAt: now,
+        isBrief,
+        ...(host ? { host } : {}),
       });
       await touchUserActivity(ctx, userId, now);
       if (signal) {
         await recordSignal(ctx, signal);
-        if (args.maxProgress >= FINISH_PROGRESS && dwellMs >= FINISH_DWELL_MS) {
+        if (args.maxProgress >= FINISH_PROGRESS) {
           await enqueueLearningCandidate(ctx, {
             userId,
             articleId: args.articleId,
@@ -85,17 +90,14 @@ export const record = mutation({
       return null;
     }
 
-    if (!args.opened && dwellMs === 0 && args.maxProgress <= existing.maxProgress) {
+    if (!args.opened && args.maxProgress <= existing.maxProgress) {
       return null;
     }
 
     const totalDwellMs = existing.dwellMs + dwellMs;
     const nextMaxProgress = Math.max(existing.maxProgress, args.maxProgress);
-    const wasFinished =
-      existing.maxProgress >= FINISH_PROGRESS &&
-      existing.dwellMs >= FINISH_DWELL_MS;
-    const isNowFinished =
-      nextMaxProgress >= FINISH_PROGRESS && totalDwellMs >= FINISH_DWELL_MS;
+    const wasFinished = existing.maxProgress >= FINISH_PROGRESS;
+    const isNowFinished = nextMaxProgress >= FINISH_PROGRESS;
 
     await ctx.db.patch("engagement", existing._id, {
       lastOpenedAt: args.opened ? now : existing.lastOpenedAt,
@@ -103,6 +105,8 @@ export const record = mutation({
       dwellMs: totalDwellMs,
       maxProgress: nextMaxProgress,
       updatedAt: now,
+      ...(existing.isBrief === undefined ? { isBrief } : {}),
+      ...(existing.host === undefined && host ? { host } : {}),
     });
     await touchUserActivity(ctx, userId, now);
     if (signal) {

@@ -56,6 +56,7 @@ export const runForUser = internalAction({
         suggestedTopics: hypotheses.map((h) => ({
           label: h.label,
           rationale: h.rationale,
+          searchQuery: h.searchQuery,
         })),
         suggestedSources: discovered.suggestedSources.map((s) => ({
           host: s.host,

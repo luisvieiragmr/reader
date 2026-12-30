@@ -157,7 +157,10 @@ export type BriefSummary = ArticleSummary & {
   feedback?: "helpful" | "dismissed";
 };
 
+export type FindVote = "up" | "down";
+
 export type ArticleDetail = ArticleSummary & {
+  find?: { id: string; vote?: FindVote };
   userId?: string;
   bodyHtml: string;
   origin?: "saved" | "found" | "brief" | "bookmark";
@@ -167,6 +170,7 @@ export type ArticleDetail = ArticleSummary & {
 };
 
 export type FindSummary = {
+  vote?: FindVote;
   _id: string;
   url: string;
   title: string;
@@ -217,10 +221,18 @@ export type MagazinePieceHighlights = {
   highlights: ArticleHighlight[];
 };
 
-export type DevMagazineCronControl = {
+export type DevCronControl = {
   available: boolean;
   enabled: boolean;
 };
+
+export type DevMagazineCronControl = DevCronControl;
+
+export type SavedTabPayload =
+  | { tab: "saved"; articles: ArticleSummary[] }
+  | { tab: "highlights"; highlights: SavedHighlight[] }
+  | { tab: "briefs"; briefs: BriefSummary[] }
+  | { tab: "bookmarks"; bookmarks: ArticleSummary[]; xConnected: boolean };
 
 export type SavedHighlight = ArticleHighlight & {
   articleTitle: string;

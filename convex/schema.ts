@@ -4,6 +4,7 @@ import {
   briefAccentValidator,
   briefExplainerStoredValidator,
   editorialGraphicValidator,
+  findVote,
   magazineLetterValidator,
   magazinePrintRoleValidator,
   magazinePrintStatusValidator,
@@ -27,7 +28,8 @@ export default defineSchema({
     introArtAlt: v.optional(v.string()),
     briefAccent: v.optional(briefAccentValidator),
     briefVisuals: v.optional(v.array(briefExplainerStoredValidator)),
-    bodyHtml: v.string(),
+    // Legacy inline body; new writes store bodyHtml in `articleBodies`.
+    bodyHtml: v.optional(v.string()),
     wordCount: v.number(),
     // Missing means a saved article from before finds were extracted.
     origin: v.optional(
@@ -42,7 +44,14 @@ export default defineSchema({
     // eslint-disable-next-line @convex-dev/no-duplicate-indexes -- sorts user articles by _creationTime
     .index("by_user", ["userId"])
     .index("by_user_and_url", ["userId", "url"])
-    .index("by_user_and_origin", ["userId", "origin"]),
+    .index("by_user_and_origin", ["userId", "origin"])
+    .index("by_origin", ["origin"]),
+
+  // Large article bodies split from `articles` so list/dedup/metadata queries don't pay DB I/O for HTML/Markdown.
+  articleBodies: defineTable({
+    articleId: v.id("articles"),
+    bodyHtml: v.string(),
+  }).index("by_articleId", ["articleId"]),
 
   safariConnections: defineTable({
     requestId: v.string(),
@@ -95,6 +104,8 @@ export default defineSchema({
 
   // Article links extracted from the user's sources.
   finds: defineTable({
+    vote: v.optional(findVote),
+    votedAt: v.optional(v.number()),
     userId: v.string(),
     url: v.string(),
     title: v.string(),
@@ -117,7 +128,9 @@ export default defineSchema({
     // eslint-disable-next-line @convex-dev/no-duplicate-indexes -- sorts user finds by _creationTime
     .index("by_user", ["userId"])
     .index("by_user_and_url", ["userId", "url"])
-    .index("by_user_and_status", ["userId", "status"]),
+    .index("by_user_and_status", ["userId", "status"])
+    .index("by_user_and_votedAt", ["userId", "votedAt"])
+    .index("by_user_and_articleId", ["userId", "articleId"]),
 
   // One agent thread per signed-in user.
   readerThreads: defineTable({
@@ -135,6 +148,9 @@ export default defineSchema({
     dwellMs: v.number(),
     maxProgress: v.number(),
     updatedAt: v.number(),
+    // Denormalized from `articles` so hostAffinity avoids reading article documents.
+    host: v.optional(v.string()),
+    isBrief: v.optional(v.boolean()),
   }).index("by_user_and_article", ["userId", "articleId"]),
 
   // Saves and reading per research window. Claiming a brief starts a new window.
@@ -219,6 +235,7 @@ export default defineSchema({
       v.union(v.literal("reading"), v.literal("adjacent")),
     ),
     rationale: v.optional(v.string()),
+    searchQuery: v.optional(v.string()),
     status: v.union(
       v.literal("candidate"),
       v.literal("suggested"),

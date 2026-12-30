@@ -46,6 +46,8 @@ export type ReaderMobileAction = {
   label: string;
   meta?: string;
   icon: ReactNode;
+  active?: boolean;
+  disabled?: boolean;
   onSelect: () => void;
 };
 
@@ -394,13 +396,25 @@ export function AppChrome({
                               key={action.id}
                               type="button"
                               role="menuitem"
-                              className="queue-focus flex w-full items-center justify-between gap-2 rounded-[10px] px-2.5 py-2 text-left text-[12.5px] text-foreground transition-colors hover:bg-muted"
+                              disabled={action.disabled}
+                              data-active={action.active || undefined}
+                              className="queue-focus flex w-full items-center justify-between gap-2 rounded-[10px] px-2.5 py-2 text-left text-[12.5px] text-foreground transition-colors hover:bg-muted disabled:pointer-events-none disabled:opacity-50"
                               onClick={() => {
+                                if (action.disabled) {
+                                  return;
+                                }
                                 setMoreOpenPath(null);
                                 action.onSelect();
                               }}
                             >
-                              <span className="inline-flex items-center gap-2.5 text-muted-foreground">
+                              <span
+                                className={cn(
+                                  "inline-flex items-center gap-2.5",
+                                  action.active
+                                    ? "text-foreground"
+                                    : "text-muted-foreground",
+                                )}
+                              >
                                 {action.icon}
                                 <span className="text-foreground">
                                   {action.label}

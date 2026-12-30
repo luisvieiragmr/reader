@@ -16,8 +16,10 @@ import {
   TOPIC_RADAR_INTERVAL_MS,
 } from "./activity";
 import { upsertArticle } from "./articles";
+import { readArticleBody } from "./lib/articleBodies";
 import { loadActiveLearnedForUser, penalizeLearnedDomain } from "./learning";
 import { requireUserId } from "./lib/auth";
+import { isDevBackgroundCronsEnabled } from "./lib/devControls";
 import { enqueueIndexingJob } from "./searchIndex";
 import {
   briefAccentValidator,
@@ -118,6 +120,9 @@ export const claimDue = internalMutation({
   args: {},
   returns: v.null(),
   handler: async (ctx) => {
+    if (!(await isDevBackgroundCronsEnabled(ctx))) {
+      return null;
+    }
     const now = Date.now();
     const due = await ctx.db
       .query("activity")
@@ -546,17 +551,21 @@ export const getBriefForIllustration = internalQuery({
     if (!article || article.userId !== args.userId) {
       return null;
     }
-    const [run] = await ctx.db
-      .query("researchRuns")
-      .withIndex("by_user_and_articleId", (q) =>
-        q.eq("userId", args.userId).eq("articleId", args.articleId),
-      )
-      .order("desc")
-      .take(1);
+    const [runList, bodyHtml] = await Promise.all([
+      ctx.db
+        .query("researchRuns")
+        .withIndex("by_user_and_articleId", (q) =>
+          q.eq("userId", args.userId).eq("articleId", args.articleId),
+        )
+        .order("desc")
+        .take(1),
+      readArticleBody(ctx, article),
+    ]);
+    const [run] = runList;
     return {
       _id: article._id,
       title: article.title,
-      bodyHtml: article.bodyHtml,
+      bodyHtml,
       ...(run?.subject ? { subject: run.subject } : {}),
       ...(run?.format ? { format: run.format } : {}),
     };
@@ -578,6 +587,32 @@ export const saveBriefVisuals = internalMutation({
     if (!article || article.userId !== args.userId) {
       return null;
     }
+
+    const orphanedStorageIds: Id<"_storage">[] = [];
+    if (
+      args.introArtStorageId !== undefined &&
+      article.introArtStorageId &&
+      article.introArtStorageId !== args.introArtStorageId
+    ) {
+      orphanedStorageIds.push(article.introArtStorageId);
+    }
+    if (args.briefVisuals !== undefined && article.briefVisuals) {
+      const keptPlateIds = new Set<Id<"_storage">>();
+      for (const visual of args.briefVisuals) {
+        if (visual.kind === "plate") {
+          keptPlateIds.add(visual.storageId);
+        }
+      }
+      for (const oldVisual of article.briefVisuals) {
+        if (
+          oldVisual.kind === "plate" &&
+          !keptPlateIds.has(oldVisual.storageId)
+        ) {
+          orphanedStorageIds.push(oldVisual.storageId);
+        }
+      }
+    }
+
     await ctx.db.patch("articles", args.articleId, {
       ...(args.introArtStorageId !== undefined
         ? { introArtStorageId: args.introArtStorageId }
@@ -592,6 +627,14 @@ export const saveBriefVisuals = internalMutation({
         ? { briefVisuals: args.briefVisuals }
         : {}),
     });
+
+    for (const storageId of orphanedStorageIds) {
+      try {
+        await ctx.storage.delete(storageId);
+      } catch {
+        // Blob may already have been deleted.
+      }
+    }
     return null;
   },
 });

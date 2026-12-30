@@ -121,9 +121,17 @@ export function MagazinePrintStudio({
   loadError?: string | null;
 }) {
   const { isLoading: isAuthLoading, isAuthenticated } = useConvexAuth();
+  const [watchLive, setWatchLive] = useState(false);
+  const needsLiveIssue =
+    watchLive ||
+    initialData === undefined ||
+    initialData?.issue?.status === "planning" ||
+    initialData?.issue?.status === "writing" ||
+    initialData?.issue?.status === "illustrating" ||
+    initialData?.issue?.printStatus === "preparing";
   const liveData = useQuery(
     api.magazine.getIssue,
-    isAuthenticated ? { issueNumber } : "skip",
+    isAuthenticated && needsLiveIssue ? { issueNumber } : "skip",
   );
   const preparePrintMutation = useMutation(api.magazine.preparePrintEdition);
   const updatePieceRoleMutation = useMutation(
@@ -351,6 +359,7 @@ export function MagazinePrintStudio({
       }
       setPrepBusy(true);
       setActionMessage(null);
+      setWatchLive(true);
       try {
         await preparePrintMutation({
           issueId: issue._id,

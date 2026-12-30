@@ -1,13 +1,19 @@
 import { mutation, query } from "./_generated/server";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
-import { v } from "convex/values";
-import { recordSignal } from "./activity";
+import { ConvexError, v } from "convex/values";
+import { clearSavedSignal, recordSignal } from "./activity";
 import { enqueueLearningCandidate } from "./learning";
+import {
+  deleteArticleWithBody,
+  readArticleBody,
+  writeArticleBody,
+} from "./lib/articleBodies";
 import { requireUserId } from "./lib/auth";
 import { articleDoc, articleSummary } from "./lib/validators";
 import { enqueueIndexingJob } from "./searchIndex";
 import { touchUserActivity } from "./settings";
 import type { Doc, Id } from "./_generated/dataModel";
+import { normalizeSourceUrl } from "../shared/settings";
 
 export const saveFields = {
   url: v.string(),
@@ -35,6 +41,8 @@ type SaveFields = {
 
 type Origin = "saved" | "found" | "brief" | "bookmark";
 
+export { deleteArticleWithBody, readArticleBody, writeArticleBody };
+
 export async function upsertArticle(
   ctx: MutationCtx,
   userId: string,
@@ -48,27 +56,32 @@ export async function upsertArticle(
     )
     .unique();
 
+  const { bodyHtml, ...metaFields } = args;
+
   if (existing) {
     const nextOrigin = mergeOrigin(existing.origin, origin);
     await ctx.db.patch("articles", existing._id, {
-      title: args.title,
-      author: args.author,
-      source: args.source,
-      publishedAt: args.publishedAt,
-      excerpt: args.excerpt,
-      imageUrl: args.imageUrl,
-      bodyHtml: args.bodyHtml,
-      wordCount: args.wordCount,
+      title: metaFields.title,
+      author: metaFields.author,
+      source: metaFields.source,
+      publishedAt: metaFields.publishedAt,
+      excerpt: metaFields.excerpt,
+      imageUrl: metaFields.imageUrl,
+      bodyHtml: undefined,
+      wordCount: metaFields.wordCount,
       origin: nextOrigin,
     });
+    await writeArticleBody(ctx, existing._id, bodyHtml);
     return existing._id;
   }
 
-  return await ctx.db.insert("articles", {
+  const id = await ctx.db.insert("articles", {
     userId,
-    ...args,
+    ...metaFields,
     origin,
   });
+  await writeArticleBody(ctx, id, bodyHtml);
+  return id;
 }
 
 /** A manual save always wins. A find never pulls a saved, bookmark, or brief article back. */
@@ -99,7 +112,13 @@ async function resolveArticleImageUrl(
 }
 
 async function resolveArticleDetail(ctx: QueryCtx, row: Doc<"articles">) {
-  const imageUrl = await resolveArticleImageUrl(ctx, row);
+  const [imageUrl, bodyHtml, find] = await Promise.all([
+    resolveArticleImageUrl(ctx, row),
+    readArticleBody(ctx, row),
+    row.userId && row.origin !== "brief"
+      ? findMatchingFind(ctx, row.userId, row.url, row._id)
+      : null,
+  ]);
   let briefVisuals:
     | Array<
         | {
@@ -151,6 +170,9 @@ async function resolveArticleDetail(ctx: QueryCtx, row: Doc<"articles">) {
 
   return {
     _id: row._id,
+    ...(find && find.status !== "dismissed"
+      ? { find: { id: find._id, vote: find.vote } }
+      : {}),
     _creationTime: row._creationTime,
     ...(row.userId !== undefined ? { userId: row.userId } : {}),
     url: row.url,
@@ -163,7 +185,7 @@ async function resolveArticleDetail(ctx: QueryCtx, row: Doc<"articles">) {
     ...(row.introArtAlt !== undefined ? { introArtAlt: row.introArtAlt } : {}),
     ...(row.briefAccent !== undefined ? { briefAccent: row.briefAccent } : {}),
     ...(briefVisuals !== undefined ? { briefVisuals } : {}),
-    bodyHtml: row.bodyHtml,
+    bodyHtml,
     wordCount: row.wordCount,
     ...(row.origin !== undefined ? { origin: row.origin } : {}),
   };
@@ -338,6 +360,123 @@ export const save = mutation({
   returns: v.id("articles"),
   handler: async (ctx, args) =>
     saveArticleForUser(ctx, await requireUserId(ctx), args),
+});
+
+const originValidator = v.union(
+  v.literal("saved"),
+  v.literal("found"),
+  v.literal("brief"),
+  v.literal("bookmark"),
+);
+
+async function findMatchingFind(
+  ctx: QueryCtx | MutationCtx,
+  userId: string,
+  articleUrl: string,
+  articleId?: Id<"articles">,
+): Promise<Doc<"finds"> | null> {
+  if (articleId) {
+    const byArticleId = await ctx.db
+      .query("finds")
+      .withIndex("by_user_and_articleId", (q) =>
+        q.eq("userId", userId).eq("articleId", articleId),
+      )
+      .first();
+    if (byArticleId) {
+      return byArticleId;
+    }
+  }
+  const exact = await ctx.db
+    .query("finds")
+    .withIndex("by_user_and_url", (q) =>
+      q.eq("userId", userId).eq("url", articleUrl),
+    )
+    .unique();
+  if (exact) {
+    return exact;
+  }
+  const normalized = normalizeSourceUrl(articleUrl);
+  if (normalized.ok && normalized.source.url !== articleUrl) {
+    return await ctx.db
+      .query("finds")
+      .withIndex("by_user_and_url", (q) =>
+        q.eq("userId", userId).eq("url", normalized.source.url),
+      )
+      .unique();
+  }
+  return null;
+}
+
+export const setSaved = mutation({
+  args: {
+    id: v.id("articles"),
+    saved: v.boolean(),
+  },
+  returns: v.object({
+    saved: v.boolean(),
+    origin: v.optional(originValidator),
+  }),
+  handler: async (ctx, args) => {
+    const userId = await requireUserId(ctx);
+    const article = await ctx.db.get("articles", args.id);
+    if (!article || article.userId !== userId) {
+      throw new ConvexError("Article not found.");
+    }
+    if (
+      article.origin === "brief" ||
+      article.url.startsWith("urn:reader:brief:")
+    ) {
+      throw new ConvexError("Research briefs cannot be bookmarked.");
+    }
+
+    const matchingFind = await findMatchingFind(
+      ctx,
+      userId,
+      article.url,
+      article._id,
+    );
+
+    if (args.saved) {
+      const alreadySaved =
+        article.origin === undefined ||
+        article.origin === "saved" ||
+        article.origin === "bookmark";
+      if (!alreadySaved) {
+        await promoteArticleToSaved(ctx, userId, article._id);
+      }
+      if (matchingFind && matchingFind.status !== "saved") {
+        await ctx.db.patch("finds", matchingFind._id, {
+          status: "saved",
+          articleId: article._id,
+        });
+      }
+      const nextOrigin = alreadySaved ? article.origin : ("saved" as const);
+      return {
+        saved: true,
+        ...(nextOrigin !== undefined ? { origin: nextOrigin } : {}),
+      };
+    }
+
+    if (article.origin !== "found") {
+      const now = Date.now();
+      await ctx.db.patch("articles", article._id, { origin: "found" });
+      await clearSavedSignal(ctx, userId, article._id, now);
+      await touchUserActivity(ctx, userId, now);
+      await enqueueIndexingJob(ctx, {
+        userId,
+        targetKind: "article",
+        articleId: article._id,
+        now,
+      });
+    }
+    if (matchingFind && matchingFind.status === "saved") {
+      await ctx.db.patch("finds", matchingFind._id, {
+        status: "new",
+        articleId: article._id,
+      });
+    }
+    return { saved: false, origin: "found" as const };
+  },
 });
 
 const briefSummaryValidator = articleSummary.extend({

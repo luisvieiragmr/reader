@@ -20,8 +20,11 @@ import {
   parsePreferences,
   readBriefProvenance,
   readBriefs,
+  readDevBackgroundCronControl,
   readDevMagazineCronControl,
   saveFind,
+  setArticleSaved,
+  setDevBackgroundCronEnabled,
   setDevMagazineCronEnabled,
 } from "./reader-server";
 
@@ -266,6 +269,28 @@ describe("find actions and brief readers", () => {
     });
   });
 
+  test("setArticleSaved delegates to api.articles.setSaved, kicks indexing, and validates id", async () => {
+    const query = vi.fn();
+    const mutation = vi.fn().mockResolvedValue({ saved: true, origin: "saved" });
+    const action = vi.fn().mockResolvedValue(null);
+    const client = { query, mutation, action } as unknown as ConvexHttpClient;
+
+    await expect(setArticleSaved(client, "   ", true)).rejects.toThrow(
+      "Invalid article.",
+    );
+    expect(mutation).not.toHaveBeenCalled();
+
+    const result = await setArticleSaved(client, "article_123", true);
+    expect(result).toEqual({ saved: true, origin: "saved" });
+    expect(mutation).toHaveBeenCalledWith(api.articles.setSaved, {
+      id: "article_123",
+      saved: true,
+    });
+    expect(action).toHaveBeenCalledWith(api.searchAction.kickIndexing, {
+      limit: 2,
+    });
+  });
+
   test("saveFind uses fast promotion when articleId exists and falls back to extraction when needsFetch", async () => {
     const { client, mutation } = mockConvex();
 
@@ -356,5 +381,37 @@ describe("dev magazine cron controls", () => {
     expect(mutation).toHaveBeenCalledWith(api.magazine.setDevCronEnabled, {
       enabled: false,
     });
+  });
+
+  test("gates and toggles dev background crons only in development", async () => {
+    vi.stubEnv("NODE_ENV", "production");
+    const prod = mockConvex();
+    expect(await readDevBackgroundCronControl(prod.client)).toBeNull();
+    expect(prod.query).not.toHaveBeenCalled();
+    await expect(setDevBackgroundCronEnabled(prod.client, true)).rejects.toThrow(
+      "Developer controls are only available in development.",
+    );
+
+    vi.stubEnv("NODE_ENV", "development");
+    const dev = mockConvex();
+    dev.query.mockResolvedValueOnce({ available: true, enabled: false });
+    dev.mutation.mockResolvedValueOnce({ enabled: true });
+
+    expect(await readDevBackgroundCronControl(dev.client)).toEqual({
+      available: true,
+      enabled: false,
+    });
+    expect(dev.query).toHaveBeenCalledWith(
+      api.maintenance.getDevBackgroundCronControl,
+      {},
+    );
+
+    expect(await setDevBackgroundCronEnabled(dev.client, true)).toEqual({
+      enabled: true,
+    });
+    expect(dev.mutation).toHaveBeenCalledWith(
+      api.maintenance.setDevBackgroundCronEnabled,
+      { enabled: true },
+    );
   });
 });

@@ -296,3 +296,236 @@ test("runForUser advances nextRunAt to retry window when search fails", async ()
   });
   expect(row?.nextRunAt).toBeGreaterThanOrEqual(before + 60 * 60 * 1000 - 1000);
 });
+
+test("tasteProfileForUser loads highlight chunks, finished/saved document embeddings, and dismissed finds/briefs and forwards them to searchFindsDetailed", async () => {
+  const t = convexTest(schema, modules);
+  const userId = "https://clerk.example.com|taste_user";
+  const now = Date.now();
+  const expectedNextRunAt = now + 60_000;
+  const vecA = Array.from({ length: 16 }, (_, i) => (i === 0 ? 1 : 0));
+  const vecB = Array.from({ length: 16 }, (_, i) => (i === 1 ? 1 : 0));
+  const vecNeg = Array.from({ length: 16 }, (_, i) => (i === 5 ? 1 : 0));
+
+  await t.run(async (ctx) => {
+    await ctx.db.insert("preferences", {
+      userId,
+      topics: ["SQLite"],
+      enabled: true,
+      nextRunAt: expectedNextRunAt,
+    });
+    await ctx.db.insert("sources", {
+      userId,
+      url: "https://sqlite.dev/",
+      host: "sqlite.dev",
+      position: 0,
+    });
+
+    const savedId = await ctx.db.insert("articles", {
+      userId,
+      url: "https://sqlite.dev/wal",
+      title: "SQLite WAL Deep Dive",
+      bodyHtml: "<p>WAL</p>",
+      wordCount: 400,
+      origin: "saved",
+    });
+    await ctx.db.insert("engagement", {
+      userId,
+      articleId: savedId,
+      firstOpenedAt: now - 10_000,
+      lastOpenedAt: now - 5_000,
+      openCount: 1,
+      dwellMs: 40_000,
+      maxProgress: 95,
+      updatedAt: now - 5_000,
+    });
+    await ctx.db.insert("documentEmbeddings", {
+      userId,
+      sourceKey: `article:${savedId}`,
+      collection: "saved",
+      scopeKey: `${userId}:saved`,
+      articleId: savedId,
+      title: "SQLite WAL Deep Dive",
+      chunkCount: 1,
+      contentHash: "hash-a",
+      embeddingVersion: "v1",
+      embedding: vecA,
+      indexedAt: now - 4_000,
+    });
+
+    const hlId = await ctx.db.insert("highlights", {
+      userId,
+      articleId: savedId,
+      quote: "WAL streams frames cleanly",
+      startOffset: 0,
+      endOffset: 26,
+      color: "yellow",
+      updatedAt: now - 3_000,
+    });
+    await ctx.db.insert("searchChunks", {
+      userId,
+      sourceKey: `highlight:${hlId}`,
+      collection: "highlight",
+      scopeKey: `${userId}:highlight`,
+      articleId: savedId,
+      highlightId: hlId,
+      seq: 0,
+      startOffset: 0,
+      endOffset: 26,
+      title: "SQLite WAL Deep Dive",
+      text: "WAL streams frames cleanly",
+      searchText: "WAL streams frames cleanly",
+      anchorText: "WAL streams frames cleanly",
+      contentHash: "hash-hl",
+      embeddingVersion: "v1",
+      embedding: vecB,
+      indexedAt: now - 3_000,
+    });
+
+    // Dismissed find & dismissed brief with embedding -> negative anchors.
+    await ctx.db.insert("finds", {
+      userId,
+      url: "https://noise.example/crypto",
+      host: "noise.example",
+      title: "Crypto Hype",
+      excerpt: "Token launch",
+      status: "dismissed",
+    });
+    const briefId = await ctx.db.insert("articles", {
+      userId,
+      url: "urn:reader:brief:dismissed",
+      title: "Dismissed Brief",
+      bodyHtml: "<p>Brief</p>",
+      wordCount: 300,
+      origin: "brief",
+    });
+    await ctx.db.insert("documentEmbeddings", {
+      userId,
+      sourceKey: `article:${briefId}`,
+      collection: "brief",
+      scopeKey: `${userId}:brief`,
+      articleId: briefId,
+      title: "Dismissed Brief",
+      chunkCount: 1,
+      contentHash: "hash-brief",
+      embeddingVersion: "v1",
+      embedding: vecNeg,
+      indexedAt: now - 2_000,
+    });
+    await ctx.db.insert("researchRuns", {
+      userId,
+      from: now - 86_400_000,
+      to: now - 1_000,
+      status: "done",
+      subject: "Dismissed Brief Topic",
+      feedback: "dismissed",
+      articleId: briefId,
+    });
+  });
+
+  searchFindsDetailedMock.mockResolvedValue({
+    articles: [],
+    sourceUpdates: [],
+  });
+
+  await t.action(internal.collect.runForUser, {
+    userId,
+    expectedNextRunAt,
+  });
+
+  expect(searchFindsDetailedMock).toHaveBeenCalledTimes(1);
+  const callArgs = searchFindsDetailedMock.mock.calls[0]![0] as {
+    tasteProfile?: {
+      positiveAnchors: Array<{ kind: string; title: string; isRecentRead: boolean }>;
+      negativeAnchors: Array<{ kind: string; text?: string; embedding?: number[] }>;
+    };
+  };
+  expect(callArgs.tasteProfile?.positiveAnchors).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        kind: "highlight",
+        title: "SQLite WAL Deep Dive",
+        isRecentRead: true,
+      }),
+      expect.objectContaining({
+        kind: "finished",
+        title: "SQLite WAL Deep Dive",
+        isRecentRead: true,
+      }),
+    ]),
+  );
+  expect(callArgs.tasteProfile?.negativeAnchors).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        kind: "dismissed_find",
+        text: "Crypto Hype — Token launch",
+      }),
+      expect.objectContaining({
+        kind: "dismissed_brief",
+        embedding: vecNeg,
+      }),
+    ]),
+  );
+});
+
+test("runForUser forwards adjacentTopics with stored domain-tailored searchQuery to searchFindsDetailed", async () => {
+  const t = convexTest(schema, modules);
+  const userId = "https://clerk.example.com|cinema_user";
+  const now = Date.now();
+  const expectedNextRunAt = now + 60_000;
+
+  await t.run(async (ctx) => {
+    await ctx.db.insert("preferences", {
+      userId,
+      topics: ["Cinema"],
+      enabled: true,
+      autoLearnEnabled: true,
+      nextRunAt: expectedNextRunAt,
+    });
+    await ctx.db.insert("sources", {
+      userId,
+      url: "https://filmjournal.example/",
+      host: "filmjournal.example",
+      position: 0,
+    });
+    await ctx.db.insert("learnedInterests", {
+      userId,
+      kind: "topic",
+      key: "production design and spatial film",
+      label: "Production design & spatial film",
+      origin: "adjacent",
+      rationale: "Bridges Cinema & Architecture",
+      searchQuery: "film criticism essays on production design and architectural framing",
+      status: "suggested",
+      score: 1,
+      evidenceCount: 0,
+      distinctDays: 0,
+      lastDayKey: "2026-12-29",
+      lastSeenAt: now,
+      lastUpdatedAt: now,
+      sampleArticleIds: [],
+    });
+  });
+
+  searchFindsDetailedMock.mockResolvedValue({
+    articles: [],
+    sourceUpdates: [],
+  });
+
+  await t.action(internal.collect.runForUser, {
+    userId,
+    expectedNextRunAt,
+  });
+
+  expect(searchFindsDetailedMock).toHaveBeenCalledWith(
+    expect.objectContaining({
+      topics: ["Cinema"],
+      adjacentTopics: [
+        {
+          label: "Production design & spatial film",
+          rationale: "Bridges Cinema & Architecture",
+          searchQuery: "film criticism essays on production design and architectural framing",
+        },
+      ],
+    }),
+  );
+});

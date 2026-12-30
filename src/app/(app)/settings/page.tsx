@@ -7,6 +7,7 @@ import { SettingsView, type XBookmarksNotice } from "@/components/settings-view"
 import { readerErrorMessage } from "@/lib/convex-request";
 import {
   openViewer,
+  readDevBackgroundCronControl,
   readDevMagazineCronControl,
   readLearnedInterests,
   readPreferences,
@@ -72,8 +73,13 @@ async function SettingsContent({
   const resolvedSearchParams = await searchParams;
   const xNotice = parseXNotice(resolvedSearchParams);
 
-  const [{ settings, loadError }, learned, xConnection, devMagazineCron] =
-    await Promise.all([
+  const [
+    { settings, loadError },
+    learned,
+    xConnection,
+    devMagazineCron,
+    devBackgroundCron,
+  ] = await Promise.all([
       readPreferences(viewer.convex)
         .then((settings) => ({ settings, loadError: null }))
         .catch((error: unknown) => ({
@@ -84,6 +90,9 @@ async function SettingsContent({
       readXConnectionStatus(viewer.convex).catch(() => null),
       isDev
         ? readDevMagazineCronControl(viewer.convex).catch(() => null)
+        : Promise.resolve(null),
+      isDev
+        ? readDevBackgroundCronControl(viewer.convex).catch(() => null)
         : Promise.resolve(null),
     ]);
   return (
@@ -96,6 +105,7 @@ async function SettingsContent({
       xConnection={xConnection}
       xNotice={xNotice}
       devMagazineCron={devMagazineCron}
+      devBackgroundCron={devBackgroundCron}
     />
   );
 }

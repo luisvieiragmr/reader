@@ -6,7 +6,6 @@ function row(articleId: string, fields: Partial<SignalRow> = {}): SignalRow {
     articleId,
     saved: false,
     opens: 1,
-    dwellMs: 0,
     maxProgress: 0,
     updatedAt: 1,
     ...fields,
@@ -15,26 +14,25 @@ function row(articleId: string, fields: Partial<SignalRow> = {}): SignalRow {
 
 test("one article read across windows counts once", () => {
   const ranked = rankSignals([
-    row("a", { dwellMs: 15_000, maxProgress: 50, updatedAt: 1 }),
-    row("a", { dwellMs: 10_000, maxProgress: 90, updatedAt: 2 }),
+    row("a", { opens: 1, maxProgress: 50, updatedAt: 1 }),
+    row("a", { opens: 1, maxProgress: 90, updatedAt: 2 }),
   ]);
   expect(ranked).toHaveLength(1);
   expect(ranked[0]).toMatchObject({
     articleId: "a",
     kind: "finish",
     opens: 2,
-    dwellMs: 25_000,
     maxProgress: 90,
     updatedAt: 2,
   });
 });
 
-test("a save outranks a long finish, and reading a save adds to it", () => {
+test("a save outranks a heavily reopened finish, and reading a save adds to it", () => {
   const ranked = rankSignals([
-    row("read", { dwellMs: 20 * 60_000, maxProgress: 100, opens: 3 }),
+    row("read", { maxProgress: 100, opens: 5 }),
     row("saved", { saved: true, opens: 0 }),
     row("both", { saved: true, opens: 0 }),
-    row("both", { dwellMs: 60_000, maxProgress: 100 }),
+    row("both", { maxProgress: 100, opens: 1 }),
   ]);
   expect(ranked.map((signal) => [signal.articleId, signal.kind])).toEqual([
     ["both", "save"],
@@ -43,28 +41,37 @@ test("a save outranks a long finish, and reading a save adds to it", () => {
   ]);
 });
 
-test("an idle tab is dropped and a fast scroll is only partial", () => {
+test("a shallow open is dropped and a partial read ranks below a finish", () => {
   const ranked = rankSignals([
-    row("idle", { dwellMs: 17 * 60_000, maxProgress: 1 }),
-    row("skim", { dwellMs: 10_000, maxProgress: 100 }),
+    row("idle", { opens: 4, maxProgress: 1 }),
+    row("partial", { opens: 1, maxProgress: 45 }),
+    row("finish", { opens: 1, maxProgress: 80 }),
   ]);
-  expect(ranked).toEqual([
-    expect.objectContaining({ articleId: "skim", kind: "partial", weight: 0.5 }),
+  expect(ranked.map((signal) => [signal.articleId, signal.kind])).toEqual([
+    ["finish", "finish"],
+    ["partial", "partial"],
   ]);
+  expect(ranked[0].weight).toBeGreaterThan(ranked[1].weight);
 });
 
-test("dwell stops counting after twenty minutes", () => {
-  const [long, capped] = rankSignals([
-    row("long", { dwellMs: 2 * 60 * 60_000, maxProgress: 100, updatedAt: 2 }),
-    row("capped", { dwellMs: 20 * 60_000, maxProgress: 100, updatedAt: 1 }),
+test("reopens boost ranking up to a cap of five opens", () => {
+  const [many, capped, once] = rankSignals([
+    row("many", { opens: 20, maxProgress: 100, updatedAt: 3 }),
+    row("capped", { opens: 5, maxProgress: 100, updatedAt: 2 }),
+    row("once", { opens: 1, maxProgress: 100, updatedAt: 1 }),
   ]);
-  expect(long.weight).toBe(capped.weight);
+  expect(many.weight).toBe(capped.weight);
+  expect(capped.weight).toBeGreaterThan(once.weight);
 });
 
-test("keeps the strongest signals up to the limit", () => {
-  const rows = Array.from({ length: 5 }, (_, index) =>
-    row(`a${index}`, { dwellMs: 30_000 * (index + 1), maxProgress: 100 }),
-  );
+test("keeps the strongest signals up to the limit using opens and progress", () => {
+  const rows = [
+    row("a0", { opens: 1, maxProgress: 40 }),
+    row("a1", { opens: 1, maxProgress: 80 }),
+    row("a2", { opens: 1, maxProgress: 100 }),
+    row("a3", { opens: 2, maxProgress: 90 }),
+    row("a4", { opens: 3, maxProgress: 100 }),
+  ];
   expect(rankSignals(rows, 2).map((signal) => signal.articleId)).toEqual([
     "a4",
     "a3",
@@ -89,7 +96,7 @@ test("skips consumed signals and rewards multi-day recurrence over single-sessio
       dayKeys: ["2026-11-10", "2026-11-12"],
     }),
     row("multi_day", {
-      dwellMs: 25_000,
+      opens: 1,
       maxProgress: 85,
       updatedAt: day2,
       dayKeys: ["2026-11-12"],

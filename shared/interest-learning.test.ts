@@ -1,6 +1,8 @@
 import { expect, test } from "vitest";
 import {
   applyInterestEvidence,
+  buildInterestExtractionPrompt,
+  canonicalizeExtractedTopicsSemantic,
   decayScore,
   evaluateInterestDecay,
   FINISHED_EVIDENCE_WEIGHT,
@@ -113,4 +115,80 @@ test("sanitizeExtractedTopics deduplicates, enforces length bounds, and caps at 
       "x".repeat(60),
     ]),
   ).toEqual(["AI Agents", "Distributed systems", "Compiler design"]);
+});
+
+test("buildInterestExtractionPrompt prefers representative passages over short excerpt fallback", () => {
+  const prompt = buildInterestExtractionPrompt({
+    articles: [
+      {
+        articleId: "a1",
+        title: "A Clever Metaphorical Title",
+        url: "https://blog.example.com/metaphor",
+        excerpt: "Short opening hook.",
+        passages: [
+          "[Architecture] Write-ahead logging ensures crash-safe SQLite replication.",
+          "[Benchmarks] Throughput scales linearly across NVMe reads.",
+        ],
+        reason: "finished",
+      },
+      {
+        articleId: "a2",
+        title: "Unindexed Essay",
+        url: "https://blog.example.com/unindexed",
+        excerpt: "Fallback excerpt text.",
+        reason: "saved",
+      },
+    ],
+    existingTopics: ["SQLite internals"],
+  });
+
+  expect(prompt).toContain("Passage: [Architecture] Write-ahead logging");
+  expect(prompt).not.toContain("Short opening hook.");
+  expect(prompt).toContain("Fallback excerpt text.");
+});
+
+test("canonicalizeExtractedTopicsSemantic merges synonyms onto existing topics and across the same batch", async () => {
+  function vec(axes: Record<number, number>): number[] {
+    const v = new Array<number>(12).fill(0);
+    for (const [k, val] of Object.entries(axes)) {
+      v[Number(k)] = val;
+    }
+    const norm = Math.sqrt(v.reduce((s, x) => s + x * x, 0)) || 1;
+    return v.map((x) => x / norm);
+  }
+
+  const merged = await canonicalizeExtractedTopicsSemantic({
+    existingTopics: ["AI Agents"],
+    extracted: [
+      {
+        articleId: "a1",
+        intentType: "enduring_curiosity",
+        topics: ["Agentic Workflows", "Browser Layout Engines"],
+      },
+      {
+        articleId: "a2",
+        intentType: "enduring_curiosity",
+        topics: ["Browser Rendering Engines"],
+      },
+    ],
+    embedTexts: async (labels) =>
+      labels.map((label) => {
+        if (/agent/i.test(label)) return vec({ 0: 0.99, 1: label === "AI Agents" ? 0 : 0.12 });
+        if (/browser/i.test(label)) return vec({ 4: 0.99, 5: label.includes("Layout") ? 0 : 0.1 });
+        return vec({ 9: 1 });
+      }),
+  });
+
+  expect(merged).toEqual([
+    {
+      articleId: "a1",
+      intentType: "enduring_curiosity",
+      topics: ["AI Agents", "Browser Layout Engines"],
+    },
+    {
+      articleId: "a2",
+      intentType: "enduring_curiosity",
+      topics: ["Browser Layout Engines"],
+    },
+  ]);
 });

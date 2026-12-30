@@ -355,9 +355,17 @@ function renderBackCoverMarkup(
 }
 
 function renderWeekendNotesPage(pageIndex: number): string {
+  // Vector lines keep the same weight on every sheet. Chromium rasterizes a
+  // repeating gradient at different offsets in the proof and interior PDFs.
+  const rules = Array.from(
+    { length: 19 },
+    (_, i) => `M0 ${8 + i * 8.5}H122`,
+  ).join(" ");
   return `<section class="p-notes-page" data-sheet="notes" data-notes-index="${pageIndex}">
     <h2 class="p-kicker">Weekend Notes</h2>
-    <section class="p-notes-ruled" aria-hidden="true"></section>
+    <svg class="p-notes-ruled" viewBox="0 0 122 163" aria-hidden="true">
+      <path d="${rules}" stroke="currentColor" stroke-width=".25" fill="none"/>
+    </svg>
   </section>`;
 }
 

@@ -9,12 +9,14 @@ import type {
   ArticleDetail,
   ArticleHighlight,
   BriefProvenance,
+  RelatedDocument,
 } from "@/lib/reader-api";
 import {
   openViewer,
   readArticle,
   readArticleHighlights,
   readBriefProvenance,
+  readRelatedArticles,
 } from "@/lib/reader-server";
 
 export const maxDuration = 60;
@@ -43,14 +45,17 @@ async function ReadContent({
   let article: ArticleDetail | null = null;
   let provenance: BriefProvenance | null = null;
   let highlights: ArticleHighlight[] = [];
+  let related: RelatedDocument[] = [];
   let loadError: string | null = null;
   try {
-    const [loadedArticle, loadedHighlights] = await Promise.all([
+    const [loadedArticle, loadedHighlights, loadedRelated] = await Promise.all([
       readArticle(viewer.convex, id),
       readArticleHighlights(viewer.convex, id).catch(() => []),
+      readRelatedArticles(viewer.convex, id).catch(() => []),
     ]);
     article = loadedArticle;
     highlights = loadedHighlights;
+    related = loadedRelated;
     provenance =
       article?.origin === "brief"
         ? await readBriefProvenance(viewer.convex, article._id).catch(
@@ -63,9 +68,11 @@ async function ReadContent({
 
   return (
     <ReaderView
+      key={article?._id ?? id}
       article={article}
       provenance={provenance}
       initialHighlights={highlights}
+      initialRelated={related}
       initialHighlightId={initialHighlightId}
       loadError={loadError}
     />

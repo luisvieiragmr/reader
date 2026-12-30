@@ -39,13 +39,20 @@ and `MCP_USER_TOKEN_IDENTIFIER` are no longer used and may be removed.
    `NEXT_PUBLIC_CLERK_SIGN_UP_URL=/sign-up`. Remove any sign-in/sign-up
    `FORCE_REDIRECT_URL` environment variables; use fallback redirects instead
    so the OAuth consent return URL survives login.
-3. Enable consent and **Publish CIMD support**. Your selected **Any compatible
-   client** admission setting allows ChatGPT to onboard without manual registration.
+3. Enable consent and **Publish CIMD support**. In **OAuth applications**, use
+   **Pre-register CIMD client** for the exact client ID URL shown by ChatGPT.
+   For the stable callback this is `https://chatgpt.com/oauth/client.json`.
+   If ChatGPT is already listed as **Implicitly allowed**, explicitly allow
+   that entry and review its scopes.
 4. Select **JWT access tokens**. Enable the access-token audience (`aud`) claim
    so the requested OAuth `resource` is included. Opaque tokens and tokens missing
    the MCP audience are rejected.
-5. Allow `profile` scope for the client; set it as a default scope for dynamic
-   clients if needed. Reconnect existing clients after changing token settings.
+5. Allow `openid`, `profile`, and `email` for the ChatGPT client. Clerk includes
+   `offline_access` automatically. Reader checks for `profile`, but ChatGPT also
+   requests the OIDC scopes Clerk advertises. If the dynamic client limit is
+   `profile` only, an implicitly allowed client can fail with `invalid_scope`
+   before sign-in. Pre-registration lets you keep that limit for other clients.
+   Reconnect ChatGPT after changing its settings.
 
 ## Connect and verify
 
@@ -54,7 +61,9 @@ ChatGPT discovers Clerk through the public endpoint
 `/.well-known/oauth-protected-resource/api/mcp`, also advertised by the HTTP 401
 challenge. Clerk hosts its own authorization-server discovery document.
 
-Sign in and approve consent. Save an article and verify it appears in that user's
+Sign in and approve consent. Install the plugin and call `library_status` in a
+new chat to verify access without writing to the queue. For a write test,
+save an article and verify it appears in that user's
 Reader queue. Repeat with a different account and confirm the queues are separate.
 Verify Deny cancels authorization. Bare requests, expired tokens, wrong-audience
 tokens, and legacy shared secrets must not reach the tools.
@@ -63,5 +72,7 @@ Local checks: `npx tsc --noEmit`, `npx vitest run`, and targeted ESLint.
 Full login/consent testing requires a deployed URL and configured Clerk instance.
 
 References:
+- https://developers.openai.com/plugins/build/auth
+- https://clerk.com/docs/guides/configure/auth-strategies/oauth/client-id-metadata-documents
 - https://clerk.com/docs/nextjs/guides/ai/mcp/build-mcp-server
 - https://clerk.com/docs/nextjs/guides/configure/auth-strategies/oauth/custom-consent-page

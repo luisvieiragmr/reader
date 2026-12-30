@@ -843,7 +843,7 @@ ${paginationStyles(options)}
 .p-keep footer p { margin: 0 0 3mm; font: italic 400 13pt/1.2 var(--p-font-serif); }
 .p-inside-back { background: var(--night); display: grid; place-items: center; color: var(--cream); font: italic 500 138pt/1 var(--p-font-serif); }
 .p-inside-back img { position: absolute; width: 100%; height: 100%; object-fit: cover; object-position: 70% 70%; transform: scale(2.25); transform-origin: 60% 80%; }
-.p-notes-ruled { margin-top: 9mm; height: 163mm; background: repeating-linear-gradient(transparent 0 8.05mm, var(--mag-rule) 8.05mm 8.45mm); }
+.p-notes-ruled { display: block; width: 100%; margin-top: 9mm; color: var(--mag-rule); }
 .p-questions-page .p-question-text { font: italic 500 16pt/1.13 var(--p-font-serif); }
 .p-question-item:only-child .p-question-lines { height: 89mm; gap: 7mm; }
 .p-marg-quote { font: 500 15pt/1.18 var(--p-font-serif); }

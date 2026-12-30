@@ -9,6 +9,11 @@ import {
   query,
 } from "./_generated/server";
 import { requireUserId } from "./lib/auth";
+import { isDevBackgroundCronsEnabled } from "./lib/devControls";
+import {
+  pickRepresentativeChunks,
+  selectDiverseSeedsByEmbedding,
+} from "../shared/finds-semantics";
 import {
   applyInterestEvidence,
   evaluateInterestDecay,
@@ -48,6 +53,7 @@ const ADJACENT_PREF_SCAN = 50;
 const ADJACENT_CLAIM_BATCH = 4;
 const MAX_INTEREST_OPERATIONS = 25;
 const MAX_RATIONALE_LENGTH = 120;
+const MAX_SEARCH_QUERY_LENGTH = 140;
 const MANUAL_ACTIVE_BASE_SCORE = 3.5;
 
 type ReadCtx = QueryCtx | MutationCtx;
@@ -89,6 +95,7 @@ const extractionCandidateValidator = v.object({
   url: v.string(),
   source: v.optional(v.string()),
   excerpt: v.optional(v.string()),
+  passages: v.optional(v.array(v.string())),
 });
 
 const extractionContextResult = v.object({
@@ -196,7 +203,7 @@ export async function loadActiveLearnedForUser(
 ): Promise<{
   topics: string[];
   sources: SourceLink[];
-  adjacentTopics: Array<{ label: string; rationale?: string }>;
+  adjacentTopics: Array<{ label: string; rationale?: string; searchQuery?: string }>;
   mutedTopics: string[];
   mutedSourceHosts: string[];
 }> {
@@ -273,6 +280,7 @@ export async function loadActiveLearnedForUser(
     .map((row) => ({
       label: row.label,
       ...(row.rationale ? { rationale: row.rationale } : {}),
+      ...(row.searchQuery ? { searchQuery: row.searchQuery } : {}),
     }));
 
   return { topics, sources, adjacentTopics, mutedTopics, mutedSourceHosts };
@@ -313,6 +321,9 @@ export const claimDue = internalMutation({
   args: {},
   returns: v.number(),
   handler: async (ctx) => {
+    if (!(await isDevBackgroundCronsEnabled(ctx))) {
+      return 0;
+    }
     const now = Date.now();
     const pending = await ctx.db
       .query("learningCandidates")
@@ -369,25 +380,35 @@ export const loadForExtraction = internalQuery({
     if (!enabled) {
       return { enabled: false, candidates: [], existingTopics: [] };
     }
-    const [pendingRows, preferences, existingLearned] = await Promise.all([
-      ctx.db
-        .query("learningCandidates")
-        .withIndex("by_user_and_processed_and_queuedAt", (q) =>
-          q.eq("userId", args.userId).eq("processed", false),
-        )
-        .order("asc")
-        .take(USER_CANDIDATE_BATCH),
-      ctx.db
-        .query("preferences")
-        .withIndex("by_user", (q) => q.eq("userId", args.userId))
-        .unique(),
-      ctx.db
-        .query("learnedInterests")
-        .withIndex("by_user_and_kind_and_status", (q) =>
-          q.eq("userId", args.userId).eq("kind", "topic").eq("status", "active"),
-        )
-        .take(30),
-    ]);
+    const [pendingRows, preferences, existingActive, existingCandidates] =
+      await Promise.all([
+        ctx.db
+          .query("learningCandidates")
+          .withIndex("by_user_and_processed_and_queuedAt", (q) =>
+            q.eq("userId", args.userId).eq("processed", false),
+          )
+          .order("asc")
+          .take(USER_CANDIDATE_BATCH),
+        ctx.db
+          .query("preferences")
+          .withIndex("by_user", (q) => q.eq("userId", args.userId))
+          .unique(),
+        ctx.db
+          .query("learnedInterests")
+          .withIndex("by_user_and_kind_and_status", (q) =>
+            q.eq("userId", args.userId).eq("kind", "topic").eq("status", "active"),
+          )
+          .take(30),
+        ctx.db
+          .query("learnedInterests")
+          .withIndex("by_user_and_kind_and_status", (q) =>
+            q
+              .eq("userId", args.userId)
+              .eq("kind", "topic")
+              .eq("status", "candidate"),
+          )
+          .take(20),
+      ]);
 
     const candidates = [];
     for (const row of pendingRows) {
@@ -400,6 +421,28 @@ export const loadForExtraction = internalQuery({
       ) {
         continue;
       }
+
+      // Pull 2 representative chunks closest to the article's document centroid when indexed.
+      let passages: string[] = [];
+      const doc = await ctx.db
+        .query("documentEmbeddings")
+        .withIndex("by_user_and_articleId", (q) =>
+          q.eq("userId", args.userId).eq("articleId", article._id),
+        )
+        .unique();
+      if (doc && doc.embedding.length > 0) {
+        const chunks = await ctx.db
+          .query("searchChunks")
+          .withIndex("by_user_and_sourceKey", (q) =>
+            q.eq("userId", args.userId).eq("sourceKey", doc.sourceKey),
+          )
+          .take(24);
+        passages = pickRepresentativeChunks(chunks, doc.embedding, {
+          maxChunks: 2,
+          maxCharsPerChunk: 320,
+        });
+      }
+
       candidates.push({
         candidateId: row._id,
         articleId: article._id,
@@ -408,13 +451,17 @@ export const loadForExtraction = internalQuery({
         url: article.url,
         ...(article.source ? { source: article.source } : {}),
         ...(article.excerpt ? { excerpt: article.excerpt } : {}),
+        ...(passages.length > 0 ? { passages } : {}),
       });
     }
 
-    const existingTopics = [
-      ...(preferences?.topics ?? []),
-      ...existingLearned.map((row) => row.label),
-    ];
+    const existingTopics = Array.from(
+      new Set([
+        ...(preferences?.topics ?? []),
+        ...existingActive.map((row) => row.label),
+        ...existingCandidates.map((row) => row.label),
+      ]),
+    ).slice(0, 45);
 
     return {
       enabled: true,
@@ -1369,6 +1416,9 @@ export const claimAdjacentDue = internalMutation({
   args: {},
   returns: v.number(),
   handler: async (ctx) => {
+    if (!(await isDevBackgroundCronsEnabled(ctx))) {
+      return 0;
+    }
     const now = Date.now();
     const prefs = await ctx.db.query("preferences").take(ADJACENT_PREF_SCAN);
     let scheduled = 0;
@@ -1413,6 +1463,7 @@ export const loadForAdjacentExpansion = internalQuery({
         title: v.string(),
         host: v.string(),
         excerpt: v.optional(v.string()),
+        embedding: v.optional(v.array(v.float64())),
       }),
     ),
   }),
@@ -1480,15 +1531,22 @@ export const loadForAdjacentExpansion = internalQuery({
       ]),
     );
 
-    // Pick seed articles: prioritize finished reads (maxProgress >= 80), then saved/bookmarked.
+    // Pick seed articles: prioritize finished reads (maxProgress >= 80), then saved/bookmarked,
+    // and select across distinct embedding clusters so Exa findSimilar explores broad tastes.
     const finishedIds = engagements
       .filter((e) => e.maxProgress >= 80)
       .sort((a, b) => b.lastOpenedAt - a.lastOpenedAt)
       .map((e) => e.articleId);
 
-    const seedMap = new Map<
+    const rawSeedMap = new Map<
       string,
-      { url: string; title: string; host: string; excerpt?: string }
+      {
+        articleId: Id<"articles">;
+        url: string;
+        title: string;
+        host: string;
+        excerpt?: string;
+      }
     >();
 
     const addSeed = (article: Doc<"articles"> | null) => {
@@ -1496,7 +1554,7 @@ export const loadForAdjacentExpansion = internalQuery({
         return;
       }
       const normalized = normalizeSourceUrl(article.url);
-      if (!normalized.ok || seedMap.has(normalized.source.url)) {
+      if (!normalized.ok || rawSeedMap.has(normalized.source.url)) {
         return;
       }
       if (
@@ -1505,7 +1563,8 @@ export const loadForAdjacentExpansion = internalQuery({
       ) {
         return;
       }
-      seedMap.set(normalized.source.url, {
+      rawSeedMap.set(normalized.source.url, {
+        articleId: article._id,
         url: normalized.source.url,
         title: article.title,
         host: normalized.source.host,
@@ -1514,13 +1573,13 @@ export const loadForAdjacentExpansion = internalQuery({
     };
 
     for (const id of finishedIds) {
-      if (seedMap.size >= 8) {
+      if (rawSeedMap.size >= 14) {
         break;
       }
       addSeed(await ctx.db.get("articles", id));
     }
     for (const article of recentArticles) {
-      if (seedMap.size >= 12) {
+      if (rawSeedMap.size >= 20) {
         break;
       }
       if (
@@ -1532,6 +1591,29 @@ export const loadForAdjacentExpansion = internalQuery({
       }
     }
 
+    const rawSeeds = Array.from(rawSeedMap.values());
+    const enrichedSeeds = await Promise.all(
+      rawSeeds.map(async (seed) => {
+        const doc = await ctx.db
+          .query("documentEmbeddings")
+          .withIndex("by_user_and_articleId", (q) =>
+            q.eq("userId", args.userId).eq("articleId", seed.articleId),
+          )
+          .unique();
+        return {
+          url: seed.url,
+          title: seed.title,
+          host: seed.host,
+          ...(seed.excerpt ? { excerpt: seed.excerpt } : {}),
+          ...(doc && doc.embedding.length > 0
+            ? { embedding: doc.embedding }
+            : {}),
+        };
+      }),
+    );
+
+    const diverseSeeds = selectDiverseSeedsByEmbedding(enrichedSeeds, 12);
+
     return {
       enabled: true,
       topics,
@@ -1539,7 +1621,7 @@ export const loadForAdjacentExpansion = internalQuery({
       existingSuggestedTopics: learned.adjacentTopics.map((t) => t.label),
       excludeHosts,
       knownUrls,
-      seedArticles: Array.from(seedMap.values()),
+      seedArticles: diverseSeeds,
     };
   },
 });
@@ -1552,6 +1634,7 @@ export const applyAdjacentDiscovery = internalMutation({
       v.object({
         label: v.string(),
         rationale: v.string(),
+        searchQuery: v.optional(v.string()),
       }),
     ),
     suggestedSources: v.array(
@@ -1604,6 +1687,10 @@ export const applyAdjacentDiscovery = internalMutation({
       if (!key || manualTopicKeys.has(key)) {
         continue;
       }
+      const searchQuery = topic.searchQuery
+        ?.replace(/\s+/g, " ")
+        .trim()
+        .slice(0, MAX_SEARCH_QUERY_LENGTH);
       const existing = await ctx.db
         .query("learnedInterests")
         .withIndex("by_user_and_kind_and_key", (q) =>
@@ -1614,6 +1701,7 @@ export const applyAdjacentDiscovery = internalMutation({
         if (existing.status === "suggested") {
           await ctx.db.patch("learnedInterests", existing._id, {
             rationale: topic.rationale,
+            ...(searchQuery ? { searchQuery } : {}),
             lastUpdatedAt: args.now,
           });
         }
@@ -1626,6 +1714,7 @@ export const applyAdjacentDiscovery = internalMutation({
         label: topic.label,
         origin: "adjacent",
         rationale: topic.rationale,
+        ...(searchQuery ? { searchQuery } : {}),
         status: "suggested",
         score: 1,
         evidenceCount: 0,

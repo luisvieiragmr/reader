@@ -352,9 +352,21 @@ export function MagazineReader({
 }) {
   const router = useRouter();
   const { isLoading: isAuthLoading, isAuthenticated } = useConvexAuth();
+  const [watchLive, setWatchLive] = useState(false);
+
+  const isInitialIssueInProgress =
+    initialData?.issue?.status === "planning" ||
+    initialData?.issue?.status === "writing" ||
+    initialData?.issue?.status === "illustrating" ||
+    initialData?.issue?.printStatus === "preparing";
+  const needsLiveIssue =
+    watchLive || initialData === undefined || isInitialIssueInProgress;
+  const needsLiveIssuesList =
+    watchLive || initialIssues === undefined || isInitialIssueInProgress;
+
   const liveData = useQuery(
     api.magazine.getIssue,
-    isAuthenticated
+    isAuthenticated && needsLiveIssue
       ? typeof issueNumber === "number"
         ? { issueNumber }
         : {}
@@ -362,7 +374,7 @@ export function MagazineReader({
   );
   const liveIssues = useQuery(
     api.magazine.listIssues,
-    isAuthenticated ? {} : "skip",
+    isAuthenticated && needsLiveIssuesList ? {} : "skip",
   );
   const requestGeneration = useMutation(api.magazine.requestIssueGeneration);
   const regenerateArtwork = useMutation(api.magazine.regenerateIssueArtwork);
@@ -372,9 +384,15 @@ export function MagazineReader({
   const issue = data?.issue ?? null;
   const pieces = useMemo(() => data?.pieces ?? [], [data?.pieces]);
 
+  const needsLiveHighlights =
+    Boolean(issue) &&
+    (initialHighlightsByPiece === undefined ||
+      issue?._id !== initialData?.issue?._id);
   const liveHighlightsByPiece = useQuery(
     api.highlights.listByMagazineIssue,
-    isAuthenticated && issue ? { issueId: issue._id } : "skip",
+    isAuthenticated && issue && needsLiveHighlights
+      ? { issueId: issue._id }
+      : "skip",
   );
 
   const [activeSlug, setActiveSlug] = useState<string>("");
@@ -884,6 +902,7 @@ export function MagazineReader({
     }
     setBusy(true);
     setActionError(null);
+    setWatchLive(true);
     try {
       const result = await requestGeneration(
         styleSlug ? { styleSlug } : {},
@@ -913,6 +932,7 @@ export function MagazineReader({
     }
     setRegenBusy(true);
     setActionError(null);
+    setWatchLive(true);
     try {
       await regenerateArtwork({
         issueId: targetIssue._id,

@@ -5,6 +5,7 @@ import type { MutationCtx, QueryCtx } from "./_generated/server";
 import { internalMutation, internalQuery, mutation, query } from "./_generated/server";
 import { loadActiveLearnedForUser } from "./learning";
 import { requireUserId } from "./lib/auth";
+import { isDevBackgroundCronsEnabled } from "./lib/devControls";
 import { normalizeInterestKey } from "../shared/interest-learning";
 import {
   ACTIVITY_TOUCH_INTERVAL_MS,
@@ -593,7 +594,7 @@ function mergeEffectiveDiscovery(args: {
   manualSources: SourceLinkSnapshot[];
   learnedTopics: string[];
   learnedSources: SourceLink[];
-  adjacentTopics?: Array<{ label: string; rationale?: string }>;
+  adjacentTopics?: Array<{ label: string; rationale?: string; searchQuery?: string }>;
   mutedTopics: string[];
   mutedSourceHosts: string[];
 }) {
@@ -694,6 +695,9 @@ export const claimDue = internalMutation({
   args: {},
   returns: v.number(),
   handler: async (ctx) => {
+    if (!(await isDevBackgroundCronsEnabled(ctx))) {
+      return 0;
+    }
     const now = Date.now();
     // gt(0) skips rows where nextRunAt is null (null sorts before numbers in Convex indexes).
     const due = await ctx.db
@@ -870,6 +874,7 @@ export const noteSearchFailure = mutation({
 const adjacentTopicItem = v.object({
   label: v.string(),
   rationale: v.optional(v.string()),
+  searchQuery: v.optional(v.string()),
 });
 
 const collectTarget = v.object({

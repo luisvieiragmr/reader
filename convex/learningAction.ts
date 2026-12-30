@@ -33,6 +33,9 @@ export const runForUser = internalAction({
           url: candidate.url,
           ...(candidate.source ? { source: candidate.source } : {}),
           ...(candidate.excerpt ? { excerpt: candidate.excerpt } : {}),
+          ...(candidate.passages && candidate.passages.length > 0
+            ? { passages: candidate.passages }
+            : {}),
           reason: candidate.reason,
         })),
         existingTopics: context.existingTopics,

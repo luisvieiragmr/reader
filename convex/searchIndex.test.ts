@@ -438,5 +438,17 @@ describe("QMD-adapted indexing and hybrid search", () => {
       { articleId: firstId },
     );
     expect(relatedToFirst.some((r) => r.articleId === secondId)).toBe(true);
+
+    // Deleting a linked article immediately hides it from getRelatedArticles.
+    await t.run(async (ctx) => {
+      await ctx.db.delete("articles", secondId);
+    });
+    const relatedAfterDelete = await userA.query(
+      api.searchIndex.getRelatedArticles,
+      { articleId: firstId },
+    );
+    expect(relatedAfterDelete.some((r) => r.articleId === secondId)).toBe(
+      false,
+    );
   });
 });

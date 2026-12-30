@@ -221,3 +221,133 @@ test("discoverAdjacentSourcesAndArticles combines findSimilar + hypothesis searc
     "https://existing.dev/posts/already-followed",
   );
 });
+
+test("generateAdjacentHypotheses removes semantic duplicates of existing or muted topics and discoverAdjacentSourcesAndArticles selects cluster-diverse seeds", async () => {
+  function vec(axes: Record<number, number>): number[] {
+    const v = new Array<number>(16).fill(0);
+    for (const [k, val] of Object.entries(axes)) {
+      v[Number(k)] = val;
+    }
+    const norm = Math.sqrt(v.reduce((s, x) => s + x * x, 0)) || 1;
+    return v.map((x) => x / norm);
+  }
+
+  generateTextMock.mockResolvedValueOnce({
+    output: {
+      hypotheses: [
+        {
+          label: "Agentic Coding Workflows",
+          kind: "neighbor",
+          rationale: "Near-synonym of existing AI Agents topic",
+          searchQuery: "agentic coding workflows",
+        },
+        {
+          label: "Digital Assets Trading",
+          kind: "neighbor",
+          rationale: "Near-synonym of muted Crypto trading",
+          searchQuery: "digital assets trading",
+        },
+        {
+          label: "WebGPU Shaders",
+          kind: "bridge",
+          rationale: "Bridges Web dev & graphics",
+          searchQuery: "webgpu shader pipeline internals",
+        },
+      ],
+    },
+  });
+
+  const hypotheses = await generateAdjacentHypotheses({
+    openaiApiKey: "openai-key",
+    topics: ["AI Agents"],
+    mutedTopics: ["Crypto trading"],
+    recentReads: [],
+    embedTexts: async (values) =>
+      values.map((label) => {
+        if (/agent/i.test(label)) return vec({ 0: 1 });
+        if (/crypto|digital assets/i.test(label)) return vec({ 3: 1 });
+        return vec({ 7: 1 });
+      }),
+  });
+
+  expect(hypotheses.map((h) => h.label)).toEqual(["WebGPU Shaders"]);
+
+  // Cluster-diverse seed selection: 4 seeds where first two are in the same SQLite cluster;
+  // findSimilar should receive 3 seeds spanning SQLite, WebGPU, and Compilers.
+  exaFindSimilarMock.mockResolvedValue({ results: [] });
+  await discoverAdjacentSourcesAndArticles({
+    exaApiKey: "exa-key",
+    seedArticles: [
+      {
+        url: "https://a.dev/sqlite-1",
+        title: "SQLite WAL 1",
+        host: "a.dev",
+        embedding: vec({ 0: 1 }),
+      },
+      {
+        url: "https://a.dev/sqlite-2",
+        title: "SQLite WAL 2",
+        host: "a.dev",
+        embedding: vec({ 0: 0.99, 1: 0.1 }),
+      },
+      {
+        url: "https://b.dev/webgpu-1",
+        title: "WebGPU Lighting",
+        host: "b.dev",
+        embedding: vec({ 4: 1 }),
+      },
+      {
+        url: "https://c.dev/compilers-1",
+        title: "Compiler IR Passes",
+        host: "c.dev",
+        embedding: vec({ 8: 1 }),
+      },
+    ],
+    hypotheses: [],
+    excludeHosts: [],
+    now: NOW,
+  });
+
+  expect(exaFindSimilarMock).toHaveBeenCalledTimes(3);
+  const calledSeedUrls = exaFindSimilarMock.mock.calls.map((call) => call[0]);
+  expect(calledSeedUrls).toEqual([
+    "https://a.dev/sqlite-1",
+    "https://b.dev/webgpu-1",
+    "https://c.dev/compilers-1",
+  ]);
+});
+
+test("generateAdjacentHypotheses uses domain-adaptive prompt guidance for non-technical interests like cinema", async () => {
+  generateTextMock.mockResolvedValueOnce({
+    output: {
+      hypotheses: [
+        {
+          label: "Production design & spatial film",
+          kind: "bridge",
+          rationale: "Bridges Cinema & Architecture",
+          searchQuery: "longform film criticism on production design and architectural framing",
+        },
+      ],
+    },
+  });
+
+  const hypotheses = await generateAdjacentHypotheses({
+    openaiApiKey: "openai-key",
+    topics: ["Cinema", "Architecture"],
+    recentReads: [
+      {
+        url: "https://mubi.com/notebook/posts/spatial-framing-in-tati",
+        title: "Spatial Framing in Jacques Tati",
+        host: "mubi.com",
+      },
+    ],
+  });
+
+  const call = generateTextMock.mock.calls[0]?.[0] as { system?: string } | undefined;
+  expect(call?.system).toBeDefined();
+  expect(call?.system?.toLowerCase()).not.toContain("indie engineering blogs");
+  expect(hypotheses[0]).toMatchObject({
+    label: "Production design & spatial film",
+    searchQuery: "longform film criticism on production design and architectural framing",
+  });
+});

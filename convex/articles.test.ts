@@ -145,3 +145,148 @@ test("promoteArticleToSaved promotes a found article and enforces ownership", as
   expect(signals).toHaveLength(1);
   expect(signals[0]).toMatchObject({ articleId: foundId, saved: true });
 });
+
+test("setSaved bookmarks and unbookmarks a find, syncs find status, enforces ownership, and rejects briefs", async () => {
+  const t = convexTest(schema, modules);
+  const issuer = "https://clerk.example.com";
+  const userId = `${issuer}|user_a`;
+  const user = t.withIdentity({ issuer, subject: "user_a", tokenIdentifier: userId });
+  const other = t.withIdentity({
+    issuer,
+    subject: "user_b",
+    tokenIdentifier: `${issuer}|user_b`,
+  });
+
+  const extracted = await user.mutation(api.finds.storeExtracted, {
+    url: "https://example.com/find-in-reader",
+    title: "Find In Reader",
+    bodyHtml: "<p>Interesting essay</p>",
+    wordCount: 300,
+  });
+  const articleId = extracted.articleId!;
+  const [initialFind] = await user.query(api.finds.list, {});
+  expect(initialFind?.articleId).toBe(articleId);
+
+  // Opening a find in reader starts with origin "found" and not in saved queue.
+  expect((await user.query(api.articles.get, { id: articleId }))?.origin).toBe(
+    "found",
+  );
+  expect(await user.query(api.articles.list, {})).toEqual([]);
+
+  // Auth & ownership checks.
+  await expect(
+    t.mutation(api.articles.setSaved, { id: articleId, saved: true }),
+  ).rejects.toThrow("Not authenticated");
+  await expect(
+    other.mutation(api.articles.setSaved, { id: articleId, saved: true }),
+  ).rejects.toThrow("Article not found.");
+
+  // Record a reading open first, then bookmark from reader.
+  await user.mutation(api.engagement.record, {
+    articleId,
+    opened: true,
+    dwellMs: 12_000,
+    maxProgress: 40,
+  });
+  const savedResult = await user.mutation(api.articles.setSaved, {
+    id: articleId,
+    saved: true,
+  });
+  expect(savedResult).toEqual({ saved: true, origin: "saved" });
+  expect((await user.query(api.articles.get, { id: articleId }))?.origin).toBe(
+    "saved",
+  );
+  expect((await user.query(api.articles.list, {})).map((a) => a._id)).toEqual([
+    articleId,
+  ]);
+  expect(await user.query(api.finds.list, {})).toEqual([]);
+  const savedFind = await t.run(async (ctx) =>
+    ctx.db.get("finds", initialFind!._id),
+  );
+  expect(savedFind?.status).toBe("saved");
+
+  // Unbookmarking returns the find to "new" and removes it from saved, while keeping reading engagement.
+  const unsavedResult = await user.mutation(api.articles.setSaved, {
+    id: articleId,
+    saved: false,
+  });
+  expect(unsavedResult).toEqual({ saved: false, origin: "found" });
+  expect((await user.query(api.articles.get, { id: articleId }))?.origin).toBe(
+    "found",
+  );
+  expect(await user.query(api.articles.list, {})).toEqual([]);
+  expect((await user.query(api.finds.list, {})).map((f) => f._id)).toEqual([
+    initialFind!._id,
+  ]);
+  const signalRows = await t.run(async (ctx) => ctx.db.query("signals").take(5));
+  expect(signalRows).toHaveLength(1);
+  expect(signalRows[0]).toMatchObject({
+    articleId,
+    saved: false,
+    opens: 1,
+    dwellMs: 12_000,
+    maxProgress: 40,
+  });
+
+  // Briefs cannot be bookmarked or unbookmarked.
+  const briefId = await t.run(async (ctx) =>
+    ctx.db.insert("articles", {
+      userId,
+      url: "urn:reader:brief:2026-12-29-1",
+      title: "Research Brief",
+      bodyHtml: "<p>Brief</p>",
+      wordCount: 50,
+      origin: "brief",
+    }),
+  );
+  await expect(
+    user.mutation(api.articles.setSaved, { id: briefId, saved: false }),
+  ).rejects.toThrow("Research briefs cannot be bookmarked.");
+
+  // X bookmarks stay "bookmark" on idempotent saved=true and can be removed on saved=false.
+  const xBookmarkId = await t.run(async (ctx) =>
+    ctx.db.insert("articles", {
+      userId,
+      url: "https://x.com/user/status/123",
+      title: "X Bookmark",
+      bodyHtml: "<p>Post</p>",
+      wordCount: 20,
+      origin: "bookmark",
+    }),
+  );
+  expect(
+    await user.mutation(api.articles.setSaved, { id: xBookmarkId, saved: true }),
+  ).toEqual({ saved: true, origin: "bookmark" });
+  expect(
+    await user.mutation(api.articles.setSaved, {
+      id: xBookmarkId,
+      saved: false,
+    }),
+  ).toEqual({ saved: false, origin: "found" });
+  expect(await user.query(api.articles.listBookmarks, {})).toEqual([]);
+
+  // Unbookmarking an article whose find was dismissed does not revive the dismissed find.
+  const dismissedStored = await user.mutation(api.finds.storeExtracted, {
+    url: "https://example.com/dismissed-find",
+    title: "Dismissed Find",
+    bodyHtml: "<p>Dismissed</p>",
+    wordCount: 40,
+  });
+  const dismissedFind = (await user.query(api.finds.list, {})).find(
+    (f) => f.articleId === dismissedStored.articleId,
+  )!;
+  await user.mutation(api.finds.dismiss, { id: dismissedFind._id });
+  await t.run(async (ctx) => {
+    await ctx.db.patch("articles", dismissedStored.articleId!, {
+      origin: "saved",
+    });
+  });
+  await user.mutation(api.articles.setSaved, {
+    id: dismissedStored.articleId!,
+    saved: false,
+  });
+  const dismissedRow = await t.run(async (ctx) =>
+    ctx.db.get("finds", dismissedFind._id),
+  );
+  expect(dismissedRow?.status).toBe("dismissed");
+});

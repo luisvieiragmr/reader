@@ -50,43 +50,39 @@ async function SavedContent({
     return <ConvexAuthMismatch />;
   }
 
-  let articles: ArticleSummary[] = [];
-  let highlights: SavedHighlight[] = [];
-  let briefs: BriefSummary[] = [];
-  let bookmarks: ArticleSummary[] = [];
-  let xConnected = false;
+  let initialArticles: ArticleSummary[] | undefined;
+  let initialHighlights: SavedHighlight[] | undefined;
+  let initialBriefs: BriefSummary[] | undefined;
+  let initialBookmarks: ArticleSummary[] | undefined;
+  let initialXConnected: boolean | undefined;
   let loadError: string | null = null;
   try {
-    const [
-      loadedArticles,
-      loadedHighlights,
-      loadedBriefs,
-      loadedBookmarks,
-      xConnection,
-    ] = await Promise.all([
-      readArticles(viewer.convex),
-      readHighlights(viewer.convex).catch(() => []),
-      readBriefs(viewer.convex),
-      readBookmarks(viewer.convex),
-      readXConnectionStatus(viewer.convex).catch(() => null),
-    ]);
-    articles = loadedArticles;
-    highlights = loadedHighlights;
-    briefs = loadedBriefs;
-    bookmarks = loadedBookmarks;
-    xConnected = xConnection !== null;
+    if (initialTab === "saved") {
+      initialArticles = await readArticles(viewer.convex);
+    } else if (initialTab === "highlights") {
+      initialHighlights = await readHighlights(viewer.convex);
+    } else if (initialTab === "briefs") {
+      initialBriefs = await readBriefs(viewer.convex);
+    } else {
+      const [loadedBookmarks, xConnection] = await Promise.all([
+        readBookmarks(viewer.convex),
+        readXConnectionStatus(viewer.convex).catch(() => null),
+      ]);
+      initialBookmarks = loadedBookmarks;
+      initialXConnected = xConnection !== null;
+    }
   } catch (error) {
-    loadError = readerErrorMessage(error, "Could not load articles.");
+    loadError = readerErrorMessage(error, "Could not load saved items.");
   }
 
   return (
     <QueueView
       key={initialTab}
-      articles={articles}
-      highlights={highlights}
-      briefs={briefs}
-      bookmarks={bookmarks}
-      xConnected={xConnected}
+      initialArticles={initialArticles}
+      initialHighlights={initialHighlights}
+      initialBriefs={initialBriefs}
+      initialBookmarks={initialBookmarks}
+      initialXConnected={initialXConnected}
       initialTab={initialTab}
       loadError={loadError}
     />

@@ -14,7 +14,7 @@ import { env, internalAction } from "./_generated/server";
 type CollectUser = {
   userId: string;
   topics: string[];
-  adjacentTopics: Array<{ label: string; rationale?: string }>;
+  adjacentTopics: Array<{ label: string; rationale?: string; searchQuery?: string }>;
   mutedTopics: string[];
   sources: SourceLink[];
 };
@@ -98,18 +98,21 @@ async function collectUser(
   apiKey: string,
   openaiApiKey?: string,
 ) {
+  const now = Date.now();
   const [{ searchFindsDetailed }, { materializeFinds }] = await Promise.all([
     import("../shared/search-finds"),
     import("../src/lib/materialize-finds"),
   ]);
-  const [knownUrls, hostAffinity, pending]: [
-    string[],
-    Record<string, number>,
-    string[],
-  ] = await Promise.all([
+  const [knownUrls, hostAffinity, pending, tasteProfile] = await Promise.all([
     ctx.runQuery(internal.finds.knownUrlsForUser, { userId: user.userId }),
     ctx.runQuery(internal.finds.hostAffinityForUser, { userId: user.userId }),
     ctx.runQuery(internal.finds.pendingForUser, { userId: user.userId }),
+    ctx
+      .runQuery(internal.finds.tasteProfileForUser, {
+        userId: user.userId,
+        now,
+      })
+      .catch(() => undefined),
   ]);
   const filteredKnownUrls = excludePendingUrls(knownUrls, pending);
   const result = await searchFindsDetailed({
@@ -122,7 +125,9 @@ async function collectUser(
     ...(user.mutedTopics.length > 0 ? { mutedTopics: user.mutedTopics } : {}),
     sources: user.sources,
     hostAffinity,
+    ...(tasteProfile ? { tasteProfile } : {}),
     knownUrls: filteredKnownUrls,
+    now,
   });
   if (result.sourceUpdates.length > 0) {
     await ctx.runMutation(internal.settings.recordSourceStatusForUser, {

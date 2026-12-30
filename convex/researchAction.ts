@@ -4,6 +4,7 @@ import { v } from "convex/values";
 import type { Id } from "./_generated/dataModel";
 import { internal } from "./_generated/api";
 import { env, internalAction } from "./_generated/server";
+import { storeCompressedArtwork } from "./lib/compressArtwork";
 import {
   buildBriefExplainerPlatePrompt,
   buildBriefIntroPrompt,
@@ -180,11 +181,7 @@ export const illustrateBrief = internalAction({
           preferredModel,
           aspectRatio: "16:9",
         });
-        introArtStorageId = await ctx.storage.store(
-          new Blob([new Uint8Array(introArt.bytes)], {
-            type: introArt.mimeType,
-          }),
-        );
+        introArtStorageId = await storeCompressedArtwork(ctx, introArt);
         introReference = {
           base64: introArt.base64,
           mimeType: introArt.mimeType,
@@ -224,11 +221,7 @@ export const illustrateBrief = internalAction({
           referenceImage: introReference,
           aspectRatio: "16:9",
         });
-        const storageId = await ctx.storage.store(
-          new Blob([new Uint8Array(plateArt.bytes)], {
-            type: plateArt.mimeType,
-          }),
-        );
+        const storageId = await storeCompressedArtwork(ctx, plateArt);
         storedVisuals.push({
           kind: "plate",
           afterHeading: explainer.afterHeading,

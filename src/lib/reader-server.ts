@@ -20,6 +20,7 @@ import type {
   BriefSummary,
   DevMagazineCronControl,
   FindSummary,
+  FindVote,
   HighlightColor,
   InterestAction,
   InterestOperation,
@@ -31,6 +32,7 @@ import type {
   PreferencePatchInput,
   Preferences,
   ReadingPreferencesProfile,
+  RelatedDocument,
   SavedHighlight,
   SearchCollection,
   TypedSubQuery,
@@ -426,6 +428,14 @@ export async function openPendingFinds(
   return { added };
 }
 
+export async function setFindVote(
+  convex: ConvexHttpClient,
+  findId: string,
+  vote: FindVote | null,
+) {
+  return await convex.mutation(api.finds.setVote, { id: findId as Id<"finds">, vote });
+}
+
 export async function dismissFind(
   convex: ConvexHttpClient,
   findId: string,
@@ -488,6 +498,15 @@ export async function readArticleHighlights(
   articleId: string,
 ): Promise<ArticleHighlight[]> {
   return await convex.query(api.highlights.listByArticle, {
+    articleId: articleId as Id<"articles">,
+  });
+}
+
+export async function readRelatedArticles(
+  convex: ConvexHttpClient,
+  articleId: string,
+): Promise<RelatedDocument[]> {
+  return await convex.query(api.searchIndex.getRelatedArticles, {
     articleId: articleId as Id<"articles">,
   });
 }
@@ -649,6 +668,30 @@ export async function setDevMagazineCronEnabled(
     );
   }
   return await convex.mutation(api.magazine.setDevCronEnabled, { enabled });
+}
+
+export async function readDevBackgroundCronControl(
+  convex: ConvexHttpClient,
+): Promise<DevMagazineCronControl | null> {
+  if (process.env.NODE_ENV !== "development") {
+    return null;
+  }
+  return await convex.query(api.maintenance.getDevBackgroundCronControl, {});
+}
+
+export async function setDevBackgroundCronEnabled(
+  convex: ConvexHttpClient,
+  enabled: boolean,
+): Promise<{ enabled: boolean }> {
+  if (process.env.NODE_ENV !== "development") {
+    throw new HttpError(
+      "Developer controls are only available in development.",
+      403,
+    );
+  }
+  return await convex.mutation(api.maintenance.setDevBackgroundCronEnabled, {
+    enabled,
+  });
 }
 
 export async function readBriefProvenance(
@@ -851,6 +894,25 @@ export async function readArticle(
   });
 }
 
+export async function setArticleSaved(
+  convex: ConvexHttpClient,
+  articleId: string,
+  saved: boolean,
+): Promise<{
+  saved: boolean;
+  origin?: "saved" | "found" | "brief" | "bookmark";
+}> {
+  if (!articleId.trim()) {
+    throw new HttpError("Invalid article.", 400);
+  }
+  const result = await convex.mutation(api.articles.setSaved, {
+    id: articleId as Id<"articles">,
+    saved,
+  });
+  kickLibraryIndexing(convex, 2);
+  return result;
+}
+
 function optionalString(value: unknown): string | undefined {
   return typeof value === "string" ? value : undefined;
 }
@@ -1009,7 +1071,7 @@ export async function readArticleSlice(
 function parseEngagement(body: unknown): {
   articleId: Id<"articles">;
   opened: boolean;
-  dwellMs: number;
+  dwellMs?: number;
   maxProgress: number;
 } {
   if (!body || typeof body !== "object") {
@@ -1022,13 +1084,16 @@ function parseEngagement(body: unknown): {
   if (typeof record.opened !== "boolean") {
     throw new HttpError("Invalid engagement.", 400);
   }
-  if (typeof record.dwellMs !== "number" || typeof record.maxProgress !== "number") {
+  if (
+    typeof record.maxProgress !== "number" ||
+    (record.dwellMs !== undefined && typeof record.dwellMs !== "number")
+  ) {
     throw new HttpError("Invalid engagement.", 400);
   }
   return {
     articleId: record.articleId as Id<"articles">,
     opened: record.opened,
-    dwellMs: record.dwellMs,
+    ...(record.dwellMs !== undefined ? { dwellMs: record.dwellMs } : {}),
     maxProgress: record.maxProgress,
   };
 }
@@ -1085,10 +1150,12 @@ async function searchAndStore(convex: ConvexHttpClient): Promise<number> {
   if (discovery.topics.length === 0 || discovery.sources.length === 0) {
     throw new Error("Add topics and links, then save them.");
   }
-  const [knownUrls, hostAffinity, pending] = await Promise.all([
+  const now = Date.now();
+  const [knownUrls, hostAffinity, pending, tasteProfile] = await Promise.all([
     convex.query(api.finds.knownUrls, {}),
     convex.query(api.finds.hostAffinity, {}),
     convex.query(api.finds.pending, {}),
+    convex.query(api.finds.tasteProfile, { now }).catch(() => undefined),
   ]);
   const filteredKnownUrls = excludePendingUrls(knownUrls, pending);
   const result = await searchFindsDetailed({
@@ -1103,6 +1170,7 @@ async function searchAndStore(convex: ConvexHttpClient): Promise<number> {
       : {}),
     sources: discovery.sources,
     hostAffinity,
+    ...(tasteProfile ? { tasteProfile } : {}),
     knownUrls: filteredKnownUrls,
   });
   if (result.sourceUpdates.length > 0) {

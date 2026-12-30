@@ -511,3 +511,161 @@ test("pending returns newer unextracted finds even when 20+ older finds are alre
     "https://example.com/fresh-pending",
   ]);
 });
+
+test("votes are private, reversible and independent of saving, dismissal and host affinity", async () => {
+  const t = convexTest(schema, modules);
+  const user = asUser(t, "reader");
+  const other = asUser(t, "someone_else");
+  const article = await user.mutation(api.finds.storeExtracted, {
+    url: "https://example.com/film",
+    title: "A film essay",
+    bodyHtml: "<p>Example</p>",
+    wordCount: 1,
+  });
+  const [find] = await user.query(api.finds.list, {});
+  const id = find!._id;
+  const vote = (vote: "up" | "down" | null) =>
+    user.mutation(api.finds.setVote, { id, vote });
+  const profile = () => user.query(api.finds.tasteProfile, { now: Date.now() });
+  await expect(other.mutation(api.finds.setVote, { id, vote: "up" }))
+    .rejects.toThrow("Find not found");
+  await expect(t.mutation(api.finds.setVote, { id, vote: "down" }))
+    .rejects.toThrow("Not authenticated");
+  expect(await vote("up")).toBe(article.articleId);
+  await vote("up");
+  expect((await profile()).findVotes).toEqual([{ text: "A film essay", vote: "up" }]);
+  expect((await other.query(api.finds.tasteProfile, { now: Date.now() })).findVotes).toEqual([]);
+  expect(await user.query(api.articles.list, {})).toEqual([]);
+  await vote("down");
+  expect((await user.query(api.finds.list, {}))[0]).toMatchObject({ vote: "down", status: "new" });
+  expect((await user.query(api.articles.get, { id: article.articleId! }))?.find)
+    .toEqual({ id, vote: "down" });
+  expect(await user.query(api.finds.hostAffinity, {})).toEqual({});
+  expect((await profile()).findVotes).toEqual([{ text: "A film essay", vote: "down" }]);
+  const later = Date.now() + 46 * 86_400_000;
+  expect((await user.query(api.finds.tasteProfile, { now: later })).findVotes).toEqual([]);
+  await vote(null);
+  expect((await profile()).findVotes).toEqual([]);
+  expect((await user.query(api.finds.list, {}))[0]?.vote).toBeUndefined();
+});
+
+test("votes survive save/unsave and stale article pruning, and articles.get matches redirected finds only", async () => {
+  const t = convexTest(schema, modules);
+  const user = asUser(t, "reader");
+  const userId = "https://clerk.example.com|reader";
+
+  // 1. Vote persists across save -> unsave and across stale found article pruning.
+  const extracted = await user.mutation(api.finds.storeExtracted, {
+    url: "https://example.com/slow-cinema",
+    title: "Slow Cinema Essay",
+    bodyHtml: "<p>Long essay</p>",
+    wordCount: 500,
+  });
+  const [find] = await user.query(api.finds.list, {});
+  await user.mutation(api.finds.setVote, { id: find!._id, vote: "up" });
+
+  await user.mutation(api.articles.setSaved, { id: extracted.articleId!, saved: true });
+  expect((await user.query(api.articles.get, { id: extracted.articleId! }))?.find).toEqual({
+    id: find!._id,
+    vote: "up",
+  });
+  await user.mutation(api.articles.setSaved, { id: extracted.articleId!, saved: false });
+  expect((await user.query(api.finds.list, {}))[0]).toMatchObject({
+    _id: find!._id,
+    vote: "up",
+    status: "new",
+  });
+
+  // Prune stale found article (>14d old) and verify the surviving Find keeps its vote.
+  const futureNow = Date.now() + 20 * 86_400_000;
+  const pruned = await t.mutation(internal.maintenance.pruneStaleFoundArticles, {
+    now: futureNow,
+  });
+  expect(pruned.deleted).toBe(1);
+  const surviving = await t.run(async (ctx) => ctx.db.get("finds", find!._id));
+  expect(surviving?.articleId).toBeUndefined();
+  expect(surviving?.vote).toBe("up");
+  expect(
+    (await user.query(api.finds.tasteProfile, { now: futureNow })).findVotes,
+  ).toEqual([{ text: "Slow Cinema Essay", vote: "up" }]);
+
+  // 2. Redirected find linked via articleId still exposes `find` in articles.get.
+  await user.mutation(api.finds.store, {
+    items: [{ url: "https://short.example.com/r/42", title: "Redirected Piece" }],
+  });
+  const redirectedFind = (await user.query(api.finds.list, {})).find(
+    (row) => row.url === "https://short.example.com/r/42",
+  )!;
+  const canonicalArticleId = await user.mutation(api.articles.save, {
+    url: "https://journal.example.com/posts/full-piece",
+    title: "Redirected Piece",
+    bodyHtml: "<p>Full text</p>",
+    wordCount: 300,
+  });
+  await user.mutation(api.finds.save, {
+    id: redirectedFind._id,
+    articleId: canonicalArticleId,
+  });
+  await user.mutation(api.finds.setVote, { id: redirectedFind._id, vote: "down" });
+  expect((await user.query(api.articles.get, { id: canonicalArticleId }))?.find).toEqual({
+    id: redirectedFind._id,
+    vote: "down",
+  });
+
+  // 3. Standalone saved articles and generated briefs have no Find vote control.
+  const standaloneId = await user.mutation(api.articles.save, {
+    url: "https://standalone.example.com/note",
+    title: "Standalone Note",
+    bodyHtml: "<p>Saved directly</p>",
+    wordCount: 40,
+  });
+  const briefId = await t.run(async (ctx) =>
+    ctx.db.insert("articles", {
+      userId,
+      url: "urn:reader:brief:2026-12-30-1",
+      title: "Generated Brief",
+      bodyHtml: "<p>Brief</p>",
+      wordCount: 50,
+      origin: "brief",
+    }),
+  );
+  expect((await user.query(api.articles.get, { id: standaloneId }))?.find).toBeUndefined();
+  expect((await user.query(api.articles.get, { id: briefId }))?.find).toBeUndefined();
+});
+
+test("dismissed voted finds do not starve the 20-vote taste profile window", async () => {
+  const t = convexTest(schema, modules);
+  const user = asUser(t, "reader");
+
+  for (let i = 0; i < 20; i += 1) {
+    await user.mutation(api.finds.store, {
+      items: [{ url: `https://example.com/active-${i}`, title: `Active ${i}` }],
+    });
+  }
+  const activeFinds = await user.query(api.finds.list, {});
+  for (const row of activeFinds) {
+    await user.mutation(api.finds.setVote, { id: row._id, vote: "up" });
+  }
+
+  // Add 5 newer voted finds and dismiss them; active votes must remain in the top 20.
+  for (let i = 0; i < 5; i += 1) {
+    await user.mutation(api.finds.store, {
+      items: [{ url: `https://example.com/dismissed-${i}`, title: `Dismissed ${i}` }],
+    });
+  }
+  const newest = await t.run(async (ctx) =>
+    ctx.db
+      .query("finds")
+      .withIndex("by_user", (q) => q.eq("userId", "https://clerk.example.com|reader"))
+      .order("desc")
+      .take(5),
+  );
+  for (const row of newest) {
+    await user.mutation(api.finds.setVote, { id: row._id, vote: "down" });
+    await user.mutation(api.finds.dismiss, { id: row._id });
+  }
+
+  const profile = await user.query(api.finds.tasteProfile, { now: Date.now() });
+  expect(profile.findVotes).toHaveLength(20);
+  expect(profile.findVotes.every((entry) => entry.vote === "up")).toBe(true);
+});

@@ -13,7 +13,13 @@ import {
   X_SYNC_RETRY_MS,
 } from "../shared/x-bookmarks";
 import { saveArticleForUser, saveFields } from "./articles";
+import {
+  deleteArticleWithBody,
+  readArticleBody,
+  writeArticleBody,
+} from "./lib/articleBodies";
 import { requireUserId } from "./lib/auth";
+import { isDevBackgroundCronsEnabled } from "./lib/devControls";
 import {
   deleteSourceFromIndex,
   enqueueIndexingJob,
@@ -268,6 +274,9 @@ export const claimDue = internalMutation({
   args: {},
   returns: v.number(),
   handler: async (ctx) => {
+    if (!(await isDevBackgroundCronsEnabled(ctx))) {
+      return 0;
+    }
     const now = Date.now();
     // gt(0) skips rows where nextSyncAt is null (null sorts before numbers in Convex indexes).
     const due = await ctx.db
@@ -500,7 +509,7 @@ export const listFallbackBookmarks = internalQuery({
             articleId: row._id,
             userId: conn.userId,
             url: row.url,
-            bodyHtml: row.bodyHtml,
+            bodyHtml: await readArticleBody(ctx, row),
             wordCount: row.wordCount,
           });
         }
@@ -531,7 +540,7 @@ export const replaceFallbackBookmark = internalMutation({
       .unique();
 
     if (existingWithUrl && existingWithUrl._id !== stub._id) {
-      await ctx.db.delete("articles", stub._id);
+      await deleteArticleWithBody(ctx, stub._id);
       await deleteSourceFromIndex(
         ctx,
         args.userId,
@@ -548,9 +557,10 @@ export const replaceFallbackBookmark = internalMutation({
       publishedAt: args.article.publishedAt,
       excerpt: args.article.excerpt,
       imageUrl: args.article.imageUrl,
-      bodyHtml: args.article.bodyHtml,
+      bodyHtml: undefined,
       wordCount: args.article.wordCount,
     });
+    await writeArticleBody(ctx, stub._id, args.article.bodyHtml);
     await enqueueIndexingJob(ctx, {
       userId: args.userId,
       targetKind: "article",

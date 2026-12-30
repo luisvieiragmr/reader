@@ -21,13 +21,18 @@ import { Heading } from "@astryxdesign/core/Heading";
 import { HStack, VStack } from "@astryxdesign/core/Stack";
 import { Text } from "@astryxdesign/core/Text";
 import { Token } from "@astryxdesign/core/Token";
+import { useConvexAuth, useQuery } from "convex/react";
 import Link from "next/link";
+import { api } from "../../convex/_generated/api";
+import type { Id } from "../../convex/_generated/dataModel";
 import {
   createHighlightAction,
   deleteHighlightAction,
+  setArticleSavedAction,
   setBriefFeedbackAction,
   updateHighlightAction,
 } from "@/app/actions";
+import { FindFeedback } from "@/components/find-feedback";
 import { ArticleMarkdown } from "@/components/article-markdown";
 import {
   BriefArticleBody,
@@ -57,17 +62,26 @@ import type {
   ArticleHighlight,
   BriefProvenance,
   HighlightColor,
+  RelatedDocument,
 } from "@/lib/reader-api";
+import {
+  canBookmarkArticle,
+  isArticleBookmarked,
+  isBriefArticle,
+} from "@/lib/reader-bookmark";
+import {
+  filterRelatedDocuments,
+  relatedCollectionLabel,
+  type RelatedArticleItem,
+} from "@/lib/related-articles";
 import { briefFormatLabel, briefSlotLabel } from "../../shared/research-subject";
 import { cleanDisplayText, hostOf } from "../../shared/text-clean";
 
 const PROGRESS_MARKS = [25, 50, 80] as const;
-const FLUSH_INTERVAL_MS = 15_000;
 
 type ReadingSignal = {
   articleId: string;
   opened: boolean;
-  dwellMs: number;
   maxProgress: number;
 };
 
@@ -75,16 +89,11 @@ type ReadingSession = {
   articleId: string;
   holders: number;
   cancelDispose: number | null;
-  unsentDwell: number;
   maxProgress: number;
   sentProgress: number;
   opened: boolean;
   flushing: boolean;
   again: boolean;
-  visible: boolean;
-  onScreen: boolean;
-  counting: boolean;
-  lastMark: number;
   send: (signal: ReadingSignal) => Promise<null>;
 };
 
@@ -107,41 +116,29 @@ function measureArticleProgress(body: HTMLElement): number {
   return Math.min(100, Math.floor(ratio * 100));
 }
 
-function accrue(session: ReadingSession, now: number) {
-  if (session.counting) {
-    session.unsentDwell += now - session.lastMark;
-  }
-  session.lastMark = now;
-}
-
 function flush(session: ReadingSession) {
   if (session.flushing) {
     session.again = true;
     return;
   }
-  accrue(session, performance.now());
-  const dwellMs = Math.max(0, Math.round(session.unsentDwell));
   const maxProgress = session.maxProgress;
   const opened = session.opened;
-  if (!opened && dwellMs === 0 && maxProgress <= session.sentProgress) {
+  if (!opened && maxProgress <= session.sentProgress) {
     return;
   }
 
   session.flushing = true;
-  session.unsentDwell = Math.max(0, session.unsentDwell - dwellMs);
   session.opened = false;
   void session
     .send({
       articleId: session.articleId,
       opened,
-      dwellMs,
       maxProgress,
     })
     .then(() => {
       session.sentProgress = Math.max(session.sentProgress, maxProgress);
     })
     .catch(() => {
-      session.unsentDwell += dwellMs;
       if (opened) {
         session.opened = true;
       }
@@ -165,16 +162,11 @@ function acquireSession(
       articleId,
       holders: 0,
       cancelDispose: null,
-      unsentDwell: 0,
       maxProgress: 0,
       sentProgress: -1,
       opened: true,
       flushing: false,
       again: false,
-      visible: false,
-      onScreen: false,
-      counting: false,
-      lastMark: 0,
       send,
     };
     sessions.set(articleId, session);
@@ -242,38 +234,16 @@ function watchReading(session: ReadingSession, body: HTMLElement) {
   };
 
   const onVisibility = () => {
-    accrue(session, performance.now());
-    session.visible = document.visibilityState === "visible";
-    session.counting = session.visible && session.onScreen;
-    if (!session.visible) {
+    if (document.visibilityState === "hidden") {
+      noteProgress();
       flush(session);
     }
   };
 
   const onHide = () => {
-    accrue(session, performance.now());
-    session.visible = false;
-    session.counting = false;
+    noteProgress();
     flush(session);
   };
-
-  const observer = new IntersectionObserver(([entry]) => {
-    accrue(session, performance.now());
-    session.onScreen = entry.isIntersecting;
-    session.counting = session.visible && session.onScreen;
-    noteProgress();
-    if (session.onScreen && session.visible) {
-      flush(session);
-    }
-  });
-
-  const rect = body.getBoundingClientRect();
-  session.visible = document.visibilityState === "visible";
-  session.onScreen =
-    rect.height > 0 && rect.bottom > 0 && rect.top < window.innerHeight;
-  session.lastMark = performance.now();
-  session.counting = session.visible && session.onScreen;
-  observer.observe(body);
 
   const targets = scrollTargets(body);
   for (const target of targets) {
@@ -282,34 +252,20 @@ function watchReading(session: ReadingSession, body: HTMLElement) {
   window.addEventListener("resize", onScroll);
   document.addEventListener("visibilitychange", onVisibility);
   window.addEventListener("pagehide", onHide);
-  const interval = window.setInterval(() => {
-    if (document.visibilityState !== "visible" || !session.onScreen) {
-      return;
-    }
-    noteProgress();
-    flush(session);
-  }, FLUSH_INTERVAL_MS);
 
   noteProgress();
-  if (session.counting) {
-    flush(session);
-  }
+  flush(session);
 
   return () => {
-    observer.disconnect();
     for (const target of targets) {
       target.removeEventListener("scroll", onScroll);
     }
     window.removeEventListener("resize", onScroll);
     document.removeEventListener("visibilitychange", onVisibility);
     window.removeEventListener("pagehide", onHide);
-    window.clearInterval(interval);
     if (frame) {
       cancelAnimationFrame(frame);
     }
-    accrue(session, performance.now());
-    session.counting = false;
-    session.onScreen = false;
   };
 }
 
@@ -366,6 +322,7 @@ function sortHighlights(items: ArticleHighlight[]): ArticleHighlight[] {
 function ReaderArticle({
   article,
   provenance = null,
+  related = [],
   highlights,
   initialHighlightId,
   jumpRequest,
@@ -378,6 +335,7 @@ function ReaderArticle({
 }: {
   article: ArticleDetail;
   provenance?: BriefProvenance | null;
+  related?: RelatedArticleItem[];
   highlights: ArticleHighlight[];
   initialHighlightId?: string;
   jumpRequest: { id: string; seq: number } | null;
@@ -399,10 +357,7 @@ function ReaderArticle({
   useReadingObserver(article._id, bodyRef, onProgress);
   const showOriginal = !article.url.startsWith("urn:reader:");
   const originalLabel = hostOf(article.url) ?? article.url;
-  const isBrief =
-    article.origin === "brief" ||
-    article.url.startsWith("urn:reader:brief:") ||
-    Boolean(provenance);
+  const isBrief = isBriefArticle(article, provenance);
   const hasBriefVisuals = Boolean(
     isBrief && article.briefVisuals && article.briefVisuals.length > 0,
   );
@@ -551,7 +506,88 @@ function ReaderArticle({
           provenance={provenance}
         />
       ) : null}
+
+      {article.find ? (
+        <HStack gap={2} vAlign="center" hAlign="center" className="mt-6">
+          <Text color="secondary">More like this?</Text>
+          <FindFeedback findId={article.find.id} title={article.title} vote={article.find.vote} />
+        </HStack>
+      ) : null}
+      <RelatedArticlesFooter items={related} />
     </div>
+  );
+}
+
+function RelatedArticlesFooter({ items }: { items: RelatedArticleItem[] }) {
+  if (items.length === 0) {
+    return null;
+  }
+
+  return (
+    <VStack
+      as="aside"
+      gap={3}
+      paddingBlockStart={6}
+      aria-labelledby="related-articles-heading"
+      className="mt-10 border-t border-border"
+    >
+      <Heading
+        level={2}
+        id="related-articles-heading"
+        className="text-sm font-semibold tracking-tight text-foreground"
+      >
+        Related in your library
+      </Heading>
+      <VStack as="ul" gap={1} className="w-full">
+        {items.map((item) => {
+          const title = cleanDisplayText(item.title);
+          const sourceLabel = item.sourceLabel
+            ? cleanDisplayText(item.sourceLabel)
+            : undefined;
+          const collectionLabel = relatedCollectionLabel(item.collection);
+          const showToken = item.collection !== "saved";
+
+          return (
+            <VStack as="li" key={item.sourceKey} className="w-full">
+              <Link href={item.href} className="queue-row queue-focus">
+                <VStack gap={1} className="min-w-0 flex-1">
+                  <Text
+                    as="span"
+                    weight="medium"
+                    maxLines={2}
+                    hasTruncateTooltip={false}
+                    className="text-sm leading-snug text-foreground"
+                  >
+                    {title}
+                  </Text>
+                  {sourceLabel || showToken ? (
+                    <HStack gap={2} vAlign="center" wrap="wrap">
+                      {showToken ? (
+                        <Token
+                          label={collectionLabel}
+                          size="sm"
+                          color="gray"
+                        />
+                      ) : null}
+                      {sourceLabel ? (
+                        <Text
+                          as="span"
+                          type="supporting"
+                          maxLines={1}
+                          hasTruncateTooltip={false}
+                        >
+                          {sourceLabel}
+                        </Text>
+                      ) : null}
+                    </HStack>
+                  ) : null}
+                </VStack>
+              </Link>
+            </VStack>
+          );
+        })}
+      </VStack>
+    </VStack>
   );
 }
 
@@ -690,17 +726,55 @@ export function ReaderView({
   article,
   provenance = null,
   initialHighlights = [],
+  initialRelated = [],
   initialHighlightId,
   loadError = null,
 }: {
   article: ArticleDetail | null;
   provenance?: BriefProvenance | null;
   initialHighlights?: ArticleHighlight[];
+  initialRelated?: RelatedDocument[];
   initialHighlightId?: string;
   loadError?: string | null;
 }) {
+  const { isAuthenticated } = useConvexAuth();
+  const liveRelated = useQuery(
+    api.searchIndex.getRelatedArticles,
+    isAuthenticated && article && initialRelated.length === 0
+      ? { articleId: article._id as Id<"articles"> }
+      : "skip",
+  );
+  const visibleRelated = useMemo(() => {
+    if (!article) {
+      return [];
+    }
+    const sourceItems =
+      liveRelated !== undefined ? liveRelated : initialRelated;
+    const excludeArticleIds = [
+      article._id,
+      ...(provenance?.supportArticles.map((item) => item._id) ?? []),
+    ];
+    return filterRelatedDocuments(sourceItems, {
+      excludeArticleIds,
+      limit: 5,
+    });
+  }, [article, initialRelated, liveRelated, provenance]);
   const [progress, setProgress] = useState(0);
-  const [bookmarked, setBookmarked] = useState(true);
+  const serverBookmarked = isArticleBookmarked(article);
+  const canBookmark = canBookmarkArticle(article, provenance);
+  const [bookmarkOverride, setBookmarkOverride] = useState<{
+    articleId: string;
+    saved: boolean;
+    baseline: boolean;
+  } | null>(null);
+  const [bookmarkPending, setBookmarkPending] = useState(false);
+  const [bookmarkError, setBookmarkError] = useState<string | null>(null);
+  const bookmarked =
+    article &&
+    bookmarkOverride?.articleId === article._id &&
+    bookmarkOverride.baseline === serverBookmarked
+      ? bookmarkOverride.saved
+      : serverBookmarked;
   const [panelOpen, setPanelOpen] = useState(false);
   const [panelTab, setPanelTab] = useState("appearance");
   const [saved, setHighlights] = useState<ArticleHighlight[]>(() =>
@@ -727,6 +801,53 @@ export function ReaderView({
     setPanelTab(tab);
     setPanelOpen(true);
   }, []);
+
+  const handleToggleBookmark = useCallback(async () => {
+    if (!article || !canBookmark || bookmarkPending) {
+      return;
+    }
+    const previous = bookmarked;
+    const next = !previous;
+    setBookmarkPending(true);
+    setBookmarkError(null);
+    setBookmarkOverride({
+      articleId: article._id,
+      saved: next,
+      baseline: serverBookmarked,
+    });
+    try {
+      const result = await setArticleSavedAction(article._id, next);
+      if ("error" in result) {
+        setBookmarkOverride({
+          articleId: article._id,
+          saved: previous,
+          baseline: serverBookmarked,
+        });
+        setBookmarkError(result.error);
+        return;
+      }
+      setBookmarkOverride({
+        articleId: article._id,
+        saved: result.saved,
+        baseline: serverBookmarked,
+      });
+    } catch (caught) {
+      setBookmarkOverride({
+        articleId: article._id,
+        saved: previous,
+        baseline: serverBookmarked,
+      });
+      setBookmarkError(
+        caught instanceof Error
+          ? caught.message
+          : next
+            ? "Could not save that article."
+            : "Could not remove that bookmark.",
+      );
+    } finally {
+      setBookmarkPending(false);
+    }
+  }, [article, bookmarked, bookmarkPending, canBookmark, serverBookmarked]);
 
   const handleCreateHighlight = useCallback(
     async ({
@@ -894,8 +1015,8 @@ export function ReaderView({
     ],
   );
 
-  const mobileActions = useMemo<ReaderMobileAction[]>(
-    () => [
+  const mobileActions = useMemo<ReaderMobileAction[]>(() => {
+    const actions: ReaderMobileAction[] = [
       {
         id: "highlights",
         label: "Highlights",
@@ -903,10 +1024,18 @@ export function ReaderView({
         icon: <Highlighter className="size-3.5" strokeWidth={1.8} />,
         onSelect: () => openPanel("highlights"),
       },
-      {
+    ];
+    if (canBookmark) {
+      actions.push({
         id: "bookmark",
         label: "Bookmark",
-        meta: bookmarked ? "Saved" : "Save",
+        meta: bookmarkPending
+          ? bookmarked
+            ? "Saving…"
+            : "Removing…"
+          : bookmarked
+            ? "Saved"
+            : "Save",
         icon: (
           <Bookmark
             className="size-3.5"
@@ -914,8 +1043,14 @@ export function ReaderView({
             fill={bookmarked ? "currentColor" : "none"}
           />
         ),
-        onSelect: () => setBookmarked((value) => !value),
-      },
+        active: bookmarked,
+        disabled: bookmarkPending,
+        onSelect: () => {
+          void handleToggleBookmark();
+        },
+      });
+    }
+    actions.push(
       {
         id: "appearance",
         label: "Appearance",
@@ -930,9 +1065,16 @@ export function ReaderView({
         icon: <Sparkles className="size-3.5" strokeWidth={1.8} />,
         onSelect: () => openPanel("coreader"),
       },
-    ],
-    [bookmarked, highlights.length, openPanel],
-  );
+    );
+    return actions;
+  }, [
+    bookmarked,
+    bookmarkPending,
+    canBookmark,
+    handleToggleBookmark,
+    highlights.length,
+    openPanel,
+  ]);
 
   const chromeOverride = useMemo<AppChromeOverride>(
     () => ({
@@ -946,6 +1088,13 @@ export function ReaderView({
 
   return (
     <div className="article-shell relative flex flex-1 flex-col">
+      {bookmarkError ? (
+        <VStack className="article-measure w-full px-5 pt-3 sm:px-6">
+          <Text as="p" className="text-sm text-destructive" role="alert">
+            {bookmarkError}
+          </Text>
+        </VStack>
+      ) : null}
       {loadError ? (
         <div className="article-measure w-full px-4 pb-28 pt-16 text-center sm:px-6 md:pb-32">
           <h1 className="article-title mb-3">Could not open this article</h1>
@@ -957,6 +1106,7 @@ export function ReaderView({
         <ReaderArticle
           article={article}
           provenance={provenance}
+          related={visibleRelated}
           highlights={highlights}
           initialHighlightId={initialHighlightId}
           jumpRequest={jumpRequest}

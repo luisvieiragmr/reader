@@ -29,7 +29,7 @@ async function onlyEngagement(t: ReturnType<typeof convexTest>) {
   });
 }
 
-test("records one engagement row for the article owner", async () => {
+test("records one engagement row for the article owner using opens and progress", async () => {
   const t = convexTest(schema, modules);
   const user = asUser(t, "user_a");
   const id = await user.mutation(api.articles.save, article);
@@ -37,41 +37,56 @@ test("records one engagement row for the article owner", async () => {
   await user.mutation(api.engagement.record, {
     articleId: id,
     opened: true,
-    dwellMs: 1000.4,
     maxProgress: 10,
   });
   const opened = await onlyEngagement(t);
   expect(opened.openCount).toBe(1);
-  expect(opened.dwellMs).toBe(1000);
+  expect(opened.dwellMs).toBe(0);
   expect(opened.maxProgress).toBe(10);
   expect(opened.userId).toBe("https://clerk.example.com|user_a");
   expect(opened.firstOpenedAt).toBe(opened.lastOpenedAt);
 
+  // Non-increasing progress without a new open is a no-op (no unnecessary write).
   await user.mutation(api.engagement.record, {
     articleId: id,
     opened: false,
-    dwellMs: 5000,
     maxProgress: 4,
+  });
+  const unchanged = await onlyEngagement(t);
+  expect(unchanged.openCount).toBe(1);
+  expect(unchanged.maxProgress).toBe(10);
+  expect(unchanged.updatedAt).toBe(opened.updatedAt);
+
+  // Advancing progress updates maxProgress without incrementing openCount.
+  await user.mutation(api.engagement.record, {
+    articleId: id,
+    opened: false,
+    maxProgress: 50,
   });
   const reading = await onlyEngagement(t);
   expect(reading.openCount).toBe(1);
-  expect(reading.dwellMs).toBe(6000);
-  expect(reading.maxProgress).toBe(10);
+  expect(reading.maxProgress).toBe(50);
   expect(reading.firstOpenedAt).toBe(opened.firstOpenedAt);
   expect(reading.lastOpenedAt).toBe(opened.lastOpenedAt);
 
+  // Reopening and reaching 80% increments openCount and marks the article finished for learning.
   await user.mutation(api.engagement.record, {
     articleId: id,
     opened: true,
-    dwellMs: 0,
     maxProgress: 80,
   });
   const reread = await onlyEngagement(t);
   expect(reread.openCount).toBe(2);
-  expect(reread.dwellMs).toBe(6000);
   expect(reread.maxProgress).toBe(80);
   expect(reread.firstOpenedAt).toBe(opened.firstOpenedAt);
   expect(reread.lastOpenedAt).toBeGreaterThanOrEqual(opened.lastOpenedAt);
+
+  const candidates = await t.run(async (ctx) =>
+    ctx.db.query("learningCandidates").take(5),
+  );
+  expect(
+    candidates.some((c) => c.articleId === id && c.reason === "finished"),
+  ).toBe(true);
 });
 
 test("ignores engagement for an article the caller does not own", async () => {

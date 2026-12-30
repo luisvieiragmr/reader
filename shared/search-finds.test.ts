@@ -28,6 +28,7 @@ vi.mock("@ai-sdk/openai", () => ({
 
 import {
   batchTopics,
+  buildAdjacentSearchQuery,
   computeAffinityBonus,
   computeFreshnessScore,
   computeLexicalScore,
@@ -558,4 +559,344 @@ test("rankFinds reserves bounded explore slots for adjacent standouts without le
     "https://meta.dev/post-quantum",
     "https://webgpu.dev/radiance",
   ]);
+});
+
+test("searchFindsDetailed deduplicates cross-source stories, pre-ranks >100 candidates into 1 LLM batch, suppresses rehashes/negatives, and annotates highlight follow-ups", async () => {
+  function vec(axes: Record<number, number>): number[] {
+    const v = new Array<number>(16).fill(0);
+    for (const [k, val] of Object.entries(axes)) {
+      v[Number(k)] = val;
+    }
+    const norm = Math.sqrt(v.reduce((s, x) => s + x * x, 0)) || 1;
+    return v.map((x) => x / norm);
+  }
+
+  // Build 70 feed items across two manual sources:
+  // - Story A appears on both HN (aggregator) and primary sqlite.dev (should collapse -> primary kept + cross-source boost)
+  // - Story B is an already-read rehash (>= 0.90 cosine to recent read) -> should be suppressed
+  // - Story C is a follow-up to a highlight (0.76 cosine) -> should get grounded discoveryNote
+  // - Story D matches a dismissed find -> negative penalty
+  // - Remaining 65 filler items push total > 50 to prove single-batch semantic pre-ranking.
+  const fillerEntries = Array.from({ length: 62 }, (_, i) => {
+    const day = String(1 + (i % 10)).padStart(2, "0");
+    return `<entry>
+      <title>Routine Changelog Entry ${i}</title>
+      <link href="https://filler.dev/posts/changelog-${i}" rel="alternate" />
+      <updated>2026-12-${day}T10:00:00Z</updated>
+      <summary>Minor routine release notes ${i}.</summary>
+    </entry>`;
+  }).join("\n");
+
+  const primaryFeed = `<?xml version="1.0"?>
+  <feed xmlns="http://www.w3.org/2005/Atom">
+    <entry>
+      <title>Zero-Copy SQLite WAL Engine Deep Dive</title>
+      <link href="https://sqlite.dev/blog/wal-engine" rel="alternate" />
+      <updated>2026-12-13T08:00:00Z</updated>
+      <summary>Primary architectural writeup of durable WAL checkpoints and replication.</summary>
+    </entry>
+    <entry>
+      <title>Exact Rehash of Litestream Guide</title>
+      <link href="https://sqlite.dev/blog/litestream-rehash" rel="alternate" />
+      <updated>2026-12-13T07:00:00Z</updated>
+      <summary>Recap of the exact Litestream WAL setup you just read.</summary>
+    </entry>
+    <entry>
+      <title>Compiler Repair Loops for Autonomous Coding Agents</title>
+      <link href="https://sqlite.dev/blog/compiler-repair-agents" rel="alternate" />
+      <updated>2026-12-13T09:00:00Z</updated>
+      <summary>Structured AST feedback improves agent patch verification.</summary>
+    </entry>
+    <entry>
+      <title>Crypto Yield Farming Strategies 2026</title>
+      <link href="https://sqlite.dev/blog/crypto-yield" rel="alternate" />
+      <updated>2026-12-13T09:30:00Z</updated>
+      <summary>Tokenomics and leveraged liquidity pools.</summary>
+    </entry>
+    ${fillerEntries}
+  </feed>`;
+
+  const hnFeed = `<?xml version="1.0"?>
+  <feed xmlns="http://www.w3.org/2005/Atom">
+    <entry>
+      <title>Show HN: Zero-Copy SQLite WAL Engine</title>
+      <link href="https://news.ycombinator.com/item?id=999" rel="alternate" />
+      <updated>2026-12-13T08:10:00Z</updated>
+      <summary>Discussion on zero-copy SQLite WAL engine.</summary>
+    </entry>
+  </feed>`;
+
+  const fetcher = async (url: string) => {
+    if (url === "https://sqlite.dev/") {
+      return new Response(
+        `<html><head><link rel="alternate" type="application/atom+xml" href="/atom.xml" /></head><body></body></html>`,
+        { status: 200 },
+      );
+    }
+    if (url === "https://sqlite.dev/atom.xml") {
+      return new Response(primaryFeed, { status: 200 });
+    }
+    if (url === "https://news.ycombinator.com/") {
+      return new Response(
+        `<html><head><link rel="alternate" type="application/atom+xml" href="/rss" /></head><body></body></html>`,
+        { status: 200 },
+      );
+    }
+    if (url === "https://news.ycombinator.com/rss") {
+      return new Response(hnFeed, { status: 200 });
+    }
+    return new Response("not found", { status: 404 });
+  };
+
+  const embedTexts = vi.fn(async (values: string[]) =>
+    values.map((text) => {
+      if (/WAL Engine/i.test(text)) return vec({ 0: 0.99, 1: 0.1 });
+      if (/Litestream/i.test(text)) return vec({ 2: 0.82, 3: 0.57 });
+      if (/Compiler Repair/i.test(text)) return vec({ 4: 0.58, 5: 0.81 });
+      if (/Crypto|Yield|Tokenomics/i.test(text)) return vec({ 9: 1 });
+      return vec({ 12: 1 });
+    }),
+  );
+
+  generateTextMock.mockImplementationOnce(async ({ prompt }: { prompt: string }) => {
+    const lines = prompt.split("\n").filter((line) => /^\[\d+\]/.test(line));
+    return {
+      output: {
+        scores: lines.map((line, index) => ({
+          index,
+          relevance: /WAL Engine|Litestream|Compiler Repair/i.test(line)
+            ? 0.88
+            : /Crypto/i.test(line)
+              ? 0.5
+              : 0.3,
+          adjacent: false,
+        })),
+      },
+    };
+  });
+
+  const result = await searchFindsDetailed({
+    apiKey: "",
+    openaiApiKey: "openai-key",
+    now: NOW,
+    topics: ["SQLite", "Compilers"],
+    mutedTopics: ["Crypto tokenomics"],
+    sources: [
+      { url: "https://sqlite.dev/", host: "sqlite.dev" },
+      { url: "https://news.ycombinator.com/", host: "news.ycombinator.com" },
+    ],
+    tasteProfile: {
+      positiveAnchors: [
+        {
+          id: "hl:compilers",
+          kind: "highlight",
+          title: "Compilers for Agents",
+          weight: 1.25,
+          embedding: vec({ 4: 1 }),
+          isRecentRead: true,
+        },
+        {
+          id: "art:litestream",
+          kind: "finished",
+          title: "Litestream WAL Setup",
+          weight: 1.15,
+          embedding: vec({ 2: 1 }),
+          isRecentRead: true,
+        },
+        {
+          id: "art:wal",
+          kind: "saved",
+          title: "Storage Engine Internals",
+          weight: 0.95,
+          embedding: vec({ 0: 0.75, 6: 0.66 }),
+          isRecentRead: false,
+        },
+      ],
+      negativeAnchors: [
+        {
+          id: "find:dismissed-crypto",
+          kind: "dismissed_find",
+          text: "Crypto yield farming and tokenomics",
+        },
+      ],
+    },
+    embedTexts,
+    fetcher,
+  });
+
+  // Single embed call + single LLM batch (capped at 50 even though 67 raw items existed).
+  expect(embedTexts).toHaveBeenCalledTimes(1);
+  expect(generateTextMock).toHaveBeenCalledTimes(1);
+
+  const urls = result.articles.map((a) => a.url);
+  // Duplicate HN story collapsed into primary sqlite.dev source.
+  expect(urls).toContain("https://sqlite.dev/blog/wal-engine");
+  expect(urls).not.toContain("https://news.ycombinator.com/item?id=999");
+
+  // Highlight follow-up got grounded discoveryNote & ranked ahead of already-read rehash.
+  const followUp = result.articles.find(
+    (a) => a.url === "https://sqlite.dev/blog/compiler-repair-agents",
+  );
+  const rehash = result.articles.find(
+    (a) => a.url === "https://sqlite.dev/blog/litestream-rehash",
+  );
+  expect(followUp?.discoveryNote).toBe(
+    'Connects to your highlight in "Compilers for Agents"',
+  );
+  expect(followUp!.score).toBeGreaterThan(rehash?.score ?? 0);
+
+  // Dismissed/muted crypto find was heavily penalized/filtered.
+  expect(urls).not.toContain("https://sqlite.dev/blog/crypto-yield");
+});
+
+test("buildAdjacentSearchQuery and adjacent Exa discovery stay domain-neutral for non-technical interests like cinema", async () => {
+  expect(buildAdjacentSearchQuery({ label: "Slow cinema" })).toBe(
+    "in-depth essay, analysis, or longform article about Slow cinema",
+  );
+  expect(
+    buildAdjacentSearchQuery({
+      label: "Production design & spatial film",
+      searchQuery: "film criticism essays on production design and architectural framing",
+    }),
+  ).toBe("film criticism essays on production design and architectural framing");
+  expect(
+    buildAdjacentSearchQuery({
+      label: "French New Wave",
+      searchQuery: "French New Wave",
+    }),
+  ).toBe("in-depth essay, analysis, or longform article about French New Wave");
+
+  const fetcher = async () =>
+    new Response(
+      `<rss version="2.0"><channel><item>
+        <title>Wong Kar-wai and Color Grading</title>
+        <link>https://filmjournal.example/wong-kar-wai</link>
+        <pubDate>Sat, 12 Dec 2026 09:00:00 GMT</pubDate>
+      </item></channel></rss>`,
+      { status: 200 },
+    );
+
+  exaSearchMock.mockResolvedValue({ results: [] });
+  generateTextMock.mockResolvedValueOnce({
+    output: { scores: [{ index: 0, relevance: 0.9, adjacent: false }] },
+  });
+
+  await searchFindsDetailed({
+    apiKey: "exa-key",
+    openaiApiKey: "openai-key",
+    now: NOW,
+    topics: ["Cinema"],
+    adjacentTopics: [
+      {
+        label: "Production design & spatial film",
+        rationale: "Bridges Cinema & Architecture",
+        searchQuery: "film criticism essays on production design and cinema architecture",
+      },
+      {
+        label: "Slow cinema",
+        rationale: "One hop from Cinema",
+      },
+    ],
+    sources: [{ url: "https://filmjournal.example/rss.xml", host: "filmjournal.example" }],
+    fetcher,
+  });
+
+  const queries = exaSearchMock.mock.calls.map((call) => String(call[0]));
+  expect(queries).toContain(
+    "film criticism essays on production design and cinema architecture",
+  );
+  expect(queries).toContain(
+    "in-depth essay, analysis, or longform article about Slow cinema",
+  );
+  for (const query of queries) {
+    expect(query.toLowerCase()).not.toContain("deep technical essay");
+    expect(query.toLowerCase()).not.toContain("engineering post");
+  }
+
+  const scorerSystem = String(generateTextMock.mock.calls[0]?.[0]?.system ?? "");
+  expect(scorerSystem.toLowerCase()).not.toContain("technical editor");
+});
+
+test("votes only adjust similar suggestions and reuse the candidate embedding batch", async () => {
+  const feed = `<rss version="2.0"><channel><title>Arts</title>
+    <item><title>Cinema through Bergman's lens</title><link>https://arts.example/bergman</link></item>
+    <item><title>Cinema and special effects</title><link>https://arts.example/effects</link></item>
+    </channel></rss>`;
+  async function scores(vote?: "up" | "down") {
+    const embedTexts = vi.fn(async (texts: string[]) =>
+      texts.map((s) => s.includes("Bergman") ? [1, 0, 0] :
+        s.includes("effects") ? [0, 1, 0] : [0, 0, 1]));
+    const result = await searchFindsDetailed({
+      apiKey: "",
+      now: NOW,
+      topics: ["Cinema"],
+      sources: [{ host: "arts.example", url: "https://arts.example/feed" }],
+      fetcher: async () => new Response(feed, { status: 200 }),
+      tasteProfile: {
+        positiveAnchors: [], negativeAnchors: [],
+        findVotes: vote ? [{ vote, text: "Bergman retrospectives" }] : [],
+      },
+      embedTexts,
+    });
+    expect(embedTexts).toHaveBeenCalledTimes(1);
+    expect(result.articles).toHaveLength(2);
+    return Object.fromEntries(result.articles.map((item) => [item.url, item.score]));
+  }
+  const base = await scores();
+  const up = await scores("up");
+  const down = await scores("down");
+  const match = "https://arts.example/bergman";
+  const other = "https://arts.example/effects";
+  expect(up[match]).toBeGreaterThan(base[match]!);
+  expect(down[match]).toBeLessThan(base[match]!);
+  expect(up[other]).toBe(base[other]);
+  expect(down[other]).toBe(base[other]);
+});
+
+test("votes degrade gracefully when embeddings are unavailable or fail", async () => {
+  const feed = `<rss version="2.0"><channel><title>Arts</title>
+    <item><title>Cinema through Bergman's lens</title><link>https://arts.example/bergman</link></item>
+    <item><title>Cinema and special effects</title><link>https://arts.example/effects</link></item>
+    </channel></rss>`;
+
+  const base = await searchFindsDetailed({
+    apiKey: "",
+    now: NOW,
+    topics: ["Cinema"],
+    sources: [{ host: "arts.example", url: "https://arts.example/feed" }],
+    fetcher: async () => new Response(feed, { status: 200 }),
+    tasteProfile: { positiveAnchors: [], negativeAnchors: [], findVotes: [] },
+  });
+
+  const withoutEmbeddings = await searchFindsDetailed({
+    apiKey: "",
+    now: NOW,
+    topics: ["Cinema"],
+    sources: [{ host: "arts.example", url: "https://arts.example/feed" }],
+    fetcher: async () => new Response(feed, { status: 200 }),
+    tasteProfile: {
+      positiveAnchors: [],
+      negativeAnchors: [],
+      findVotes: [{ vote: "up", text: "Bergman retrospectives" }],
+    },
+  });
+
+  const failedEmbeddings = await searchFindsDetailed({
+    apiKey: "",
+    now: NOW,
+    topics: ["Cinema"],
+    sources: [{ host: "arts.example", url: "https://arts.example/feed" }],
+    fetcher: async () => new Response(feed, { status: 200 }),
+    tasteProfile: {
+      positiveAnchors: [],
+      negativeAnchors: [],
+      findVotes: [{ vote: "down", text: "Bergman retrospectives" }],
+    },
+    embedTexts: async () => {
+      throw new Error("Embedding service unavailable");
+    },
+  });
+
+  expect(withoutEmbeddings.articles).toEqual(base.articles);
+  expect(failedEmbeddings.articles).toEqual(base.articles);
 });

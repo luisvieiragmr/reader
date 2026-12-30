@@ -2,7 +2,6 @@ import { ConvexError, v } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
 import {
-  env,
   internalMutation,
   internalQuery,
   mutation,
@@ -10,6 +9,13 @@ import {
 } from "./_generated/server";
 import { internal } from "./_generated/api";
 import { requireUserId } from "./lib/auth";
+import { readArticleBody } from "./lib/articleBodies";
+import {
+  isDevControlsAllowed,
+  isWeeklyMagazineCronEnabled,
+  WEEKLY_MAGAZINE_CRON_SETTING_KEY,
+  writeDeploymentSetting,
+} from "./lib/devControls";
 import {
   deleteSourceFromIndex,
   enqueueIndexingJob,
@@ -49,7 +55,6 @@ const FINDS_SCAN_LIMIT = 40;
 const HIGHLIGHTS_SCAN_LIMIT = 24;
 const PAST_PIECES_LIMIT = 80;
 const RECENT_PIECE_TITLES_LIMIT = 24;
-const WEEKLY_MAGAZINE_CRON_SETTING_KEY = "weekly_magazine_cron";
 
 function articleOriginKind(
   origin: Doc<"articles">["origin"],
@@ -60,19 +65,18 @@ function articleOriginKind(
   return "saved";
 }
 
-function isDevControlsAllowed(): boolean {
-  const value = env.ALLOW_DEV_CONTROLS?.trim().toLowerCase();
-  return value === "true" || value === "1";
-}
-
-async function isWeeklyMagazineCronEnabled(
-  ctx: QueryCtx | MutationCtx,
-): Promise<boolean> {
-  const row = await ctx.db
-    .query("deploymentSettings")
-    .withIndex("by_key", (q) => q.eq("key", WEEKLY_MAGAZINE_CRON_SETTING_KEY))
-    .unique();
-  return row ? row.enabled : true;
+async function safeDeleteStorage(
+  ctx: MutationCtx,
+  storageId: Id<"_storage"> | undefined,
+): Promise<void> {
+  if (!storageId) {
+    return;
+  }
+  try {
+    await ctx.storage.delete(storageId);
+  } catch {
+    // Blob may already have been deleted or garbage-collected.
+  }
 }
 
 const issueStatusValidator = v.union(
@@ -467,23 +471,11 @@ export const setDevCronEnabled = mutation({
     if (!isDevControlsAllowed()) {
       throw new ConvexError("Dev controls are disabled on this deployment.");
     }
-    const existing = await ctx.db
-      .query("deploymentSettings")
-      .withIndex("by_key", (q) => q.eq("key", WEEKLY_MAGAZINE_CRON_SETTING_KEY))
-      .unique();
-    const updatedAt = Date.now();
-    if (existing) {
-      await ctx.db.patch("deploymentSettings", existing._id, {
-        enabled: args.enabled,
-        updatedAt,
-      });
-    } else {
-      await ctx.db.insert("deploymentSettings", {
-        key: WEEKLY_MAGAZINE_CRON_SETTING_KEY,
-        enabled: args.enabled,
-        updatedAt,
-      });
-    }
+    await writeDeploymentSetting(
+      ctx,
+      WEEKLY_MAGAZINE_CRON_SETTING_KEY,
+      args.enabled,
+    );
     return { enabled: args.enabled };
   },
 });
@@ -763,16 +755,21 @@ export const prepareGenerationContext = internalQuery({
       DEFAULT_ARTICLE_ORIGIN_QUOTAS,
     );
 
-    const engagements = await Promise.all(
-      selectedArticles.map((article) =>
-        ctx.db
-          .query("engagement")
-          .withIndex("by_user_and_article", (q) =>
-            q.eq("userId", userId).eq("articleId", article._id),
-          )
-          .unique(),
+    const [engagements, articleBodies] = await Promise.all([
+      Promise.all(
+        selectedArticles.map((article) =>
+          ctx.db
+            .query("engagement")
+            .withIndex("by_user_and_article", (q) =>
+              q.eq("userId", userId).eq("articleId", article._id),
+            )
+            .unique(),
+        ),
       ),
-    );
+      Promise.all(
+        selectedArticles.map((article) => readArticleBody(ctx, article)),
+      ),
+    ]);
 
     const articles = selectedArticles.map((article, idx) => ({
       _id: article._id,
@@ -781,7 +778,7 @@ export const prepareGenerationContext = internalQuery({
       author: article.author,
       source: article.source,
       excerpt: article.excerpt,
-      bodyHtml: article.bodyHtml,
+      bodyHtml: articleBodies[idx] ?? "",
       wordCount: article.wordCount,
       origin: article.origin,
       createdAt: article._creationTime,
@@ -1084,6 +1081,7 @@ export const savePieces = internalMutation({
       .withIndex("by_issue_and_position", (q) => q.eq("issueId", args.issueId))
       .take(40);
     for (const row of existing) {
+      await safeDeleteStorage(ctx, row.artStorageId);
       await ctx.db.delete("magazinePieces", row._id);
       await deleteSourceFromIndex(
         ctx,
@@ -1118,9 +1116,14 @@ export const saveCoverStorage = internalMutation({
   },
   returns: v.null(),
   handler: async (ctx, args) => {
+    const issue = await ctx.db.get("magazineIssues", args.issueId);
+    const previousStorageId = issue?.coverStorageId;
     await ctx.db.patch("magazineIssues", args.issueId, {
       coverStorageId: args.storageId,
     });
+    if (previousStorageId && previousStorageId !== args.storageId) {
+      await safeDeleteStorage(ctx, previousStorageId);
+    }
     return null;
   },
 });
@@ -1132,9 +1135,14 @@ export const savePieceArtStorage = internalMutation({
   },
   returns: v.null(),
   handler: async (ctx, args) => {
+    const piece = await ctx.db.get("magazinePieces", args.pieceId);
+    const previousStorageId = piece?.artStorageId;
     await ctx.db.patch("magazinePieces", args.pieceId, {
       artStorageId: args.storageId,
     });
+    if (previousStorageId && previousStorageId !== args.storageId) {
+      await safeDeleteStorage(ctx, previousStorageId);
+    }
     return null;
   },
 });
